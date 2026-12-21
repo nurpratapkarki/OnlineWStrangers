@@ -38,6 +38,21 @@ _NUMBER_WORDS = {
     "seventy": "7",
     "eighty": "8",
     "ninety": "9",
+    # Romanized Nepali
+    "sunya": "0",
+    "shunya": "0",
+    "ek": "1",
+    "dui": "2",
+    "tin": "3",
+    "char": "4",
+    "panch": "5",
+    "paanch": "5",
+    "pach": "5",
+    "chha": "6",
+    "saat": "7",
+    "aath": "8",
+    "nau": "9",
+    # Devanagari
     "शून्य": "0",
     "सुन्य": "0",
     "एक": "1",
@@ -75,7 +90,9 @@ _HXXP_SCHEME = re.compile(r"\bhxxp(s?)\b", re.IGNORECASE)
 _COMMON_TLDS = (
     "com|org|net|edu|gov|mil|int|info|biz|name|pro|xyz|online|site|app|"
     "dev|io|me|co|ai|gg|tv|ly|uk|np|in|us|ca|au|de|fr|jp|blog|shop|"
-    "store|website|world|link|click|cloud|tech|museum|travel|company"
+    "store|website|world|link|click|cloud|tech|museum|travel|company|"
+    "cc|ru|cn|tk|ml|ga|cf|gq|top|live|vip|icu|club|ws|eu|pk|bd|lk|bt|"
+    "asia|sg|ph|fun|page|space|chat|news|email"
 )
 _OBFUSCATED_DOT_WORD = re.compile(
     r"(?<=\w)\s+(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|\bdot\b)"
@@ -95,9 +112,11 @@ _EMAIL_PATTERN = re.compile(
     r"(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})(?![\w-])",
     re.IGNORECASE,
 )
+# Only real-looking extensions count as a web address, so "hello.how" or
+# "ok.so" typed without a space is not treated as a link.
 _DOMAIN_PATTERN = re.compile(
     r"(?<![\w@.-])(?:[\w-]+\.)+"
-    r"(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59}|[^\W\d_]{2,63})"
+    r"(?:" + _COMMON_TLDS + r"|xn--[a-z0-9-]{2,59})"
     r"(?::\d{1,5})?(?:[/?#][^\s]*)?(?![\w-])",
     re.IGNORECASE,
 )
@@ -107,30 +126,42 @@ _SCHEME_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _HANDLE_PATTERN = re.compile(r"(?<![\w.+-])@[a-z0-9_][\w.-]{1,30}\b", re.IGNORECASE)
+_SOCIAL_NAMES = (
+    "instagram|insta|telegram|whatsapp|snapchat|snap|viber|signal|"
+    "discord|tiktok|twitter|facebook|threads|reddit"
+)
 _SOCIAL_HANDLE_PATTERN = re.compile(
-    r"\b(?:instagram|insta|telegram|whatsapp|snapchat|snap|viber|signal|"
-    r"discord|tiktok|twitter|facebook|threads|reddit)\s+"
-    r"(?:username|user|handle|id)\s*(?::|=|\bis\b)?\s*@?[\w.-]{3,32}\b",
+    # "instagram username rahul", "snap id: rahul"
+    r"\b(?:" + _SOCIAL_NAMES + r")\s+(?:username|user|handle|id)\s*"
+    r"(?::|=|\bis\b)?\s*@?[\w.-]{3,32}\b"
+    # "snap: rahul123", "ig=rahul123"
+    r"|\b(?:" + _SOCIAL_NAMES + r"|ig|tg|fb|sc|wa)\s*(?::|=)\s*@?[\w.-]{3,32}\b"
+    # "my insta is rahul_123"
+    r"|\bmy\s+(?:" + _SOCIAL_NAMES + r")\s+(?:\w+\s+)?is\s+@?[\w.-]{3,32}\b",
     re.IGNORECASE,
 )
 _PHONE_PATTERN = re.compile(r"(?<!\w)\+?\d(?:[\W_]{0,6}\d){6,18}(?!\w)")
 _IPV4_PATTERN = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
 _IPV6_PATTERN = re.compile(r"(?<![\w:])(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]{2,}(?![\w:])", re.I)
+# Real coordinates have decimals, so "8/10" or "1, 2" no longer match.
 _COORDINATE_PATTERN = re.compile(
-    r"(?<!\w)[+-]?(?:90|[0-8]?\d)(?:\.\d+)?\s*[,;/]\s*"
-    r"[+-]?(?:180|1[0-7]\d|[0-9]?\d)(?:\.\d+)?(?!\w)"
+    r"(?<!\w)[+-]?(?:90|[0-8]?\d)\.\d{3,}\s*[,;/]\s*"
+    r"[+-]?(?:180|1[0-7]\d|\d{1,2})\.\d{3,}(?!\w)"
 )
 _ADDRESS_PATTERN = re.compile(
     r"\b\d{1,6}[a-z]?\s+(?:(?:apt|apartment|suite|unit|flat)\s+[a-z0-9-]+\s+)?"
     r"[a-z0-9][a-z0-9.'-]*(?:\s+[a-z0-9][a-z0-9.'-]*){0,4}\s+"
     r"(?:street|st\.?|road|rd\.?|avenue|ave\.?|boulevard|blvd\.?|"
-    r"lane|ln\.?|drive|dr\.?|court|ct\.?|place|pl\.?|way)\b",
+    r"lane|ln\.?|drive|dr\.?|court|ct\.?|"
+    r"marg|chowk|tole|galli|gali|sadak)\b",
     re.IGNORECASE,
 )
 _POSTAL_CODE_PATTERN = re.compile(
     r"\b(?:zip|postal\s+code|post\s+code|postcode)\s*(?::|=|\bis\b|#)?\s*\d{4,10}\b",
     re.IGNORECASE,
 )
+# Your fix: skips past "is" and never mistakes "number", "no" or "id" for the
+# identifier itself, so "my card number is 12345" is caught.
 _IDENTIFIER_PATTERN = re.compile(
     r"\b(?:passport|national\s+(?:id|identity)|citizenship|social\s+security|"
     r"ssn|driver'?s?\s+license|license|bank\s+account|account|card|routing)"
@@ -143,6 +174,11 @@ _CREDENTIAL_PATTERN = re.compile(
     r"secret[\s_-]?key|private[\s_-]?key)\b\s*(?::|=|\bis\b)\s*[^\s,;]{4,}",
     re.IGNORECASE,
 )
+
+# A dot is only glued to its neighbours when there is a space BEFORE it
+# ("google . com", "google .com"). A normal sentence end ("Hello. How") is
+# left alone.
+_SPACED_DOT = re.compile(r"(?<=\w)\s+\.\s*(?=\w)")
 
 
 def _decode_and_normalize(text: str) -> str:
@@ -173,7 +209,7 @@ def _normalize_links(text: str) -> str:
     )
     normalized = _OBFUSCATED_DOT_SYMBOL.sub(".", normalized)
     normalized = _OBFUSCATED_DOT_WORD.sub(".", normalized)
-    return re.sub(r"(?<=\w)\s*\.\s*(?=\w)", ".", normalized)
+    return _SPACED_DOT.sub(".", normalized)
 
 
 def _normalize_email(text: str) -> str:
@@ -183,7 +219,7 @@ def _normalize_email(text: str) -> str:
     normalized = _EMAIL_AT_WORD.sub("@", normalized)
     normalized = _OBFUSCATED_DOT_SYMBOL.sub(".", normalized)
     normalized = _OBFUSCATED_DOT_WORD.sub(".", normalized)
-    return re.sub(r"(?<=\w)\s*\.\s*(?=\w)", ".", normalized)
+    return _SPACED_DOT.sub(".", normalized)
 
 
 def _normalize_phone_digits(text: str) -> str:
