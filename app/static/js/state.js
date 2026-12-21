@@ -1,6 +1,7 @@
 export const state = {
   ws: null,
   paired: false,
+  hasStarted: false,
   leaving: false,
   restrictionMessage: '',
   lastTypingSent: 0,

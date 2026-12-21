@@ -13,7 +13,7 @@ class BanMixin:
 
     def _expire_bans(self, db: sqlite3.Connection, ip: str, now: float) -> None:
         rows = db.execute(
-            """SELECT id, starts_at, ends_at FROM moderation_bans
+            """SELECT id, starts_at, ends_at, identity_kind, incident_id FROM moderation_bans
             WHERE ip = ? AND revoked_at IS NULL AND ends_at IS NOT NULL
               AND ends_at <= ? AND expired_logged_at IS NULL""",
             (ip, now),
@@ -29,6 +29,8 @@ class BanMixin:
                 "temporary_ban_expired",
                 now,
                 duration=float(row["ends_at"]) - float(row["starts_at"]),
+                identity_kind=row["identity_kind"],
+                incident_id=row["incident_id"],
             )
 
     def _active_ban_until(self, db: sqlite3.Connection, ip: str, now: float) -> float | None:
@@ -85,6 +87,8 @@ class BanMixin:
         duration: float | None,
         reason: str,
         source: str,
+        identity_kind: str = "network",
+        incident_id: str | None = None,
     ) -> float | None:
         active, candidate = (
             self._active_ban_until(db, ip, now),
@@ -94,33 +98,76 @@ class BanMixin:
         if active == float("inf") or (
             candidate is not None and active is not None and active >= candidate
         ):
+            if source == "manual":
+                self._audit(
+                    db,
+                    ip,
+                    "manual_ban_unchanged",
+                    reason,
+                    now,
+                    duration=duration,
+                    source=source,
+                    identity_kind=identity_kind,
+                    incident_id=incident_id,
+                )
             return active
         db.execute(
-            """INSERT INTO moderation_bans (ip, starts_at, ends_at, reason, source, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)""",
-            (ip, now, candidate, reason, source, now),
+            """INSERT INTO moderation_bans
+            (ip, starts_at, ends_at, reason, source, created_at, identity_kind, incident_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (ip, now, candidate, reason, source, now, identity_kind, incident_id),
         )
         event_type = (
             "permanent_ban"
             if candidate is None
             else ("manual_ban" if source == "manual" else "temporary_ban")
         )
-        self._audit(db, ip, event_type, reason, now, duration=duration, source=source)
+        self._audit(
+            db,
+            ip,
+            event_type,
+            reason,
+            now,
+            duration=duration,
+            source=source,
+            identity_kind=identity_kind,
+            incident_id=incident_id,
+        )
         return float("inf") if candidate is None else candidate
 
-    def manual_ban(self, ip: str, reason: str, duration: float | None = None) -> float | None:
+    def manual_ban(
+        self,
+        ip: str,
+        reason: str,
+        duration: float | None = None,
+        *,
+        identity_kind: str = "network",
+        incident_id: str | None = None,
+    ) -> float | None:
         """Apply an explicit manual temporary or permanent ban."""
 
         if duration is not None and duration <= 0:
             raise ValueError("ban duration must be positive")
+        if identity_kind not in {"network", "device"}:
+            raise ValueError("identity_kind must be 'network' or 'device'")
         ip = self._canonical_ip(ip)
         now = self.clock()
         with self._write() as db:
-            return self._apply_ban(db, ip, now, duration, reason, "manual")
+            return self._apply_ban(
+                db, ip, now, duration, reason, "manual", identity_kind, incident_id
+            )
 
-    def manual_unban(self, ip: str, reason: str = "manual_unban") -> None:
+    def manual_unban(
+        self,
+        ip: str,
+        reason: str = "manual_unban",
+        *,
+        identity_kind: str = "network",
+    ) -> None:
         """Revoke active bans while preserving their historical rows."""
 
+        if identity_kind not in {"network", "device"}:
+            raise ValueError("identity_kind must be 'network' or 'device'")
         ip = self._canonical_ip(ip)
         now = self.clock()
         with self._write() as db:
@@ -131,4 +178,12 @@ class BanMixin:
             )
             # Retain legacy row but ensure it no longer enforces a ban.
             db.execute("UPDATE ip_moderation SET banned_until = ? WHERE ip = ?", (now, ip))
-            self._audit(db, ip, "manual_unban", reason, now, source="manual")
+            self._audit(
+                db,
+                ip,
+                "manual_unban",
+                reason,
+                now,
+                source="manual",
+                identity_kind=identity_kind,
+            )

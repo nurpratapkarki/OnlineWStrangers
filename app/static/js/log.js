@@ -4,9 +4,12 @@ import {
   input,
   log,
   nextBtn,
+  reportBtn,
+  reportDialog,
   replyAuthorEl,
   replyTextEl,
   replyingEl,
+  reportSubmitBtn,
   sendBtn,
   statusEl,
 } from './dom.js';
@@ -59,6 +62,39 @@ export function addNotice(text) {
   const el = document.createElement('div');
   el.className = 'notice';
   el.textContent = text;
+  append(el);
+}
+
+export function addMatchSummary(interests, quality) {
+  const labels = {
+    great: 'Great match',
+    good: 'Good match',
+    random: 'Random match',
+  };
+  const safeInterests = Array.isArray(interests)
+    ? interests.filter((interest) => typeof interest === 'string').slice(0, 5)
+    : [];
+  let interestText = 'No shared interests.';
+
+  if (safeInterests.length === 1) {
+    interestText = `You both like ${safeInterests[0]}.`;
+  } else if (safeInterests.length === 2) {
+    interestText = `You both like ${safeInterests[0]} and ${safeInterests[1]}.`;
+  } else if (safeInterests.length > 2) {
+    interestText = `You both like ${safeInterests.slice(0, -1).join(', ')}, and ${safeInterests[safeInterests.length - 1]}.`;
+  }
+
+  const el = document.createElement('div');
+  el.className = 'match-summary';
+  el.setAttribute('aria-label', 'Match details');
+
+  const qualityLabel = document.createElement('strong');
+  qualityLabel.className = 'match-quality';
+  qualityLabel.textContent = labels[quality] || labels.random;
+
+  const interestsLabel = document.createElement('span');
+  interestsLabel.textContent = interestText;
+  el.append(qualityLabel, interestsLabel);
   append(el);
 }
 
@@ -156,6 +192,11 @@ export function setPaired(value) {
   resetNext();
 
   state.paired = value;
+  reportBtn.disabled = !value;
+  if (!value) {
+    reportSubmitBtn.disabled = false;
+    if (reportDialog.open) reportDialog.close();
+  }
   if (!value) clearReply();
   input.disabled = !value;
   sendBtn.disabled = !value;

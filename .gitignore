@@ -53,3 +53,5 @@ coverage.xml
 *.sublime-workspace
 .DS_Store
 Thumbs.db
+uv.lock
+.python-version

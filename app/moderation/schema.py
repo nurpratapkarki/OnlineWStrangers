@@ -125,3 +125,82 @@ def initialize_schema(db: sqlite3.Connection, now: float) -> None:
         ):
             _hash_ip_values(db, table)
         db.execute("INSERT INTO schema_migrations VALUES (?, ?)", (2, now))
+
+    # Version 3: identify whether each moderation row refers to a network or
+    # device key. ALTER TABLE preserves existing moderation history.
+    if db.execute("SELECT 1 FROM schema_migrations WHERE version = 3").fetchone() is None:
+        for table in (
+            "moderation_bans",
+            "moderation_violations",
+            "moderation_audit_events",
+        ):
+            columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+            if "identity_kind" not in columns:
+                db.execute(
+                    f"ALTER TABLE {table} "
+                    "ADD COLUMN identity_kind TEXT NOT NULL DEFAULT 'network'"
+                )
+            if "incident_id" not in columns:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN incident_id TEXT")
+        db.execute("INSERT INTO schema_migrations VALUES (?, ?)", (3, now))
+
+    if db.execute("SELECT 1 FROM schema_migrations WHERE version = 4").fetchone() is None:
+        db.execute(
+            """CREATE TABLE moderation_reports (
+                report_id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                category TEXT NOT NULL,
+                snapshot_json TEXT NOT NULL,
+                low_trust INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'open',
+                priority TEXT NOT NULL DEFAULT 'normal'
+            )"""
+        )
+        db.execute(
+            """CREATE TABLE moderation_report_identities (
+                report_id TEXT NOT NULL REFERENCES moderation_reports(report_id) ON DELETE CASCADE,
+                role TEXT NOT NULL CHECK (role IN ('reporter', 'reported')),
+                identity_kind TEXT NOT NULL CHECK (identity_kind IN ('network', 'device')),
+                ip TEXT NOT NULL,
+                PRIMARY KEY (report_id, role, identity_kind)
+            )"""
+        )
+        db.execute(
+            """CREATE INDEX report_identities_lookup
+            ON moderation_report_identities (role, identity_kind, ip, report_id)"""
+        )
+        db.execute(
+            """CREATE INDEX reports_queue
+            ON moderation_reports (status, priority, created_at)"""
+        )
+        db.execute("INSERT INTO schema_migrations VALUES (?, ?)", (4, now))
+
+    if db.execute("SELECT 1 FROM schema_migrations WHERE version = 5").fetchone() is None:
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(moderation_reports)")}
+        if "preserved_at" not in columns:
+            db.execute("ALTER TABLE moderation_reports ADD COLUMN preserved_at REAL")
+        if "snapshot_deleted_at" not in columns:
+            db.execute("ALTER TABLE moderation_reports ADD COLUMN snapshot_deleted_at REAL")
+        if "evidence_ciphertext" not in columns:
+            db.execute("ALTER TABLE moderation_reports ADD COLUMN evidence_ciphertext TEXT")
+        db.execute(
+            """CREATE INDEX IF NOT EXISTS reports_retention
+            ON moderation_reports (created_at, preserved_at)"""
+        )
+        db.execute("INSERT INTO schema_migrations VALUES (?, ?)", (5, now))
+
+    if db.execute("SELECT 1 FROM schema_migrations WHERE version = 6").fetchone() is None:
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(connection_events)")}
+        if "identity_kind" not in columns:
+            db.execute(
+                "ALTER TABLE connection_events "
+                "ADD COLUMN identity_kind TEXT NOT NULL DEFAULT 'network'"
+            )
+        if "incident_id" not in columns:
+            db.execute("ALTER TABLE connection_events ADD COLUMN incident_id TEXT")
+        db.execute(
+            """CREATE INDEX IF NOT EXISTS connection_events_identity_ip_time
+            ON connection_events (identity_kind, ip, occurred_at)"""
+        )
+        db.execute("INSERT INTO schema_migrations VALUES (?, ?)", (6, now))

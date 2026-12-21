@@ -36,19 +36,24 @@
       </a>
       <p>Talk to a stranger. Nobody knows who you are.</p>
     </div>
-    <button type="button" id="exit" class="btn quiet" disabled>
-      <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
-        <path d="M8 4H4v12h4M12 6l4 4-4 4M16 10H8"/>
-      </svg>
-      <span>Exit</span>
-    </button>
+    <div class="chat-actions">
+      <button type="button" id="preferences-button" class="btn quiet" hidden>Preferences</button>
+      <button type="button" id="report" class="btn quiet" disabled>Report</button>
+      <button type="button" id="exit" class="btn quiet" disabled>
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+          <path d="M8 4H4v12h4M12 6l4 4-4 4M16 10H8"/>
+        </svg>
+        <span>Exit</span>
+      </button>
+    </div>
   </header>
 
   <div class="statusbar">
-    <i class="dot" id="dot" data-state="waiting"></i>
-    <span id="status">Connecting…</span>
+    <i class="dot" id="dot" data-state="off"></i>
+    <span id="status">Choose your preferences to start.</span>
     <span class="shortcut-hint" aria-hidden="true"><code>/next</code> · <code>/exit</code></span>
   </div>
+  <p id="preferences-storage-note" class="preferences-storage-note" role="status" hidden></p>
 
   <div id="log" role="log" aria-live="polite" aria-relevant="additions"></div>
 
@@ -64,7 +69,7 @@
       <p class="eyebrow">Session Ended</p>
       <h2 id="exit-heading">You left the conversation.</h2>
       <p class="exit-copy">
-        Nothing was saved and your chat room has been cleared. Start a new conversation whenever you are ready, or return home.
+        Your chat transcript was not saved and the room has been cleared. Start a new conversation whenever you are ready, or return home.
       </p>
     </div>
   </section>
@@ -93,7 +98,61 @@
     <button type="submit" id="send" class="btn solid" disabled>Send</button>
   </form>
 
-  <p class="fine">Nothing is saved. A chat disappears when someone leaves. Be kind.</p>
+  <p class="fine">Messages aren't saved. Preferences may be kept in this browser; the chat disappears when someone leaves. Be kind.</p>
 </div>
+
+<dialog id="report-dialog" class="report-dialog" aria-labelledby="report-heading">
+  <form id="report-form">
+    <h2 id="report-heading">Report this person</h2>
+    <p>Your report is private. Choose the closest category.</p>
+    <label for="report-category">Category</label>
+    <select id="report-category" name="category">
+      <option value="harassment">Harassment</option>
+      <option value="sexual_content">Sexual content</option>
+      <option value="threats">Threats</option>
+      <option value="scam_or_links">Scam or links</option>
+      <option value="minor_safety">Minor safety</option>
+      <option value="spam">Spam</option>
+      <option value="other">Other</option>
+    </select>
+    <div class="report-dialog-actions">
+      <button type="button" id="report-cancel" class="btn quiet">Cancel</button>
+      <button type="submit" id="report-submit" class="btn solid">Send report</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="preferences-dialog" class="preferences-dialog" aria-labelledby="preferences-heading">
+  <form id="preferences-form">
+    <p class="eyebrow">Match preferences</p>
+    <h2 id="preferences-heading">Find someone to talk to</h2>
+    <p class="preferences-intro">Choose up to five interests. Your full preferences aren't shared with your chat partner; shared interests may be shown.</p>
+
+    <div class="preferences-field">
+      <div class="preferences-label">
+        <span id="interests-label">Interests</span>
+        <span id="interest-count" class="interest-count">0 of 5 selected</span>
+      </div>
+      <div id="interest-options" class="interest-options" role="group" aria-labelledby="interests-label"></div>
+    </div>
+
+    <label class="preferences-field" for="mood-select">
+      <span class="preferences-label">Mood</span>
+      <select id="mood-select" name="mood" disabled></select>
+    </label>
+
+    <label class="preferences-field" for="language-select">
+      <span class="preferences-label">Language</span>
+      <select id="language-select" name="language" disabled></select>
+    </label>
+
+    <p id="preferences-hint" class="preferences-hint" aria-live="polite"></p>
+    <p id="preferences-error" class="preferences-error" role="alert" hidden></p>
+    <div class="preferences-actions">
+      <button type="button" id="preferences-cancel" class="btn quiet" hidden>Cancel</button>
+      <button type="submit" id="preferences-submit" class="btn solid" disabled>Start chatting</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

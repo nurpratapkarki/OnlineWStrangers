@@ -1,8 +1,21 @@
-import { exitBtn, form, input, nextBtn, replyCancel } from './dom.js';
+import {
+  exitBtn,
+  form,
+  input,
+  nextBtn,
+  replyCancel,
+  reportBtn,
+  reportCancelBtn,
+  reportCategory,
+  reportDialog,
+  reportForm,
+  reportSubmitBtn,
+} from './dom.js';
 import { closePickers } from './reactions.js';
 import { armNext, clearReply, markFailed, resetNext } from './log.js';
 import { addMessage } from './messages.js';
 import { connect, exitChat, onVisibilityChange, send } from './socket.js';
+import { initPreferences } from './preferences.js';
 import { startStatsPolling, pullStats } from './stats.js';
 import { state } from './state.js';
 import { cancelViewportFrame, initViewport } from './viewport.js';
@@ -37,6 +50,20 @@ nextBtn.addEventListener('click', () => {
 });
 
 exitBtn.addEventListener('click', exitChat);
+
+reportBtn.addEventListener('click', () => {
+  if (state.paired) reportDialog.showModal();
+});
+
+reportCancelBtn.addEventListener('click', () => reportDialog.close());
+
+reportForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!state.paired) return;
+  if (send({ type: 'report', category: reportCategory.value })) {
+    reportSubmitBtn.disabled = true;
+  }
+});
 
 form.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -92,7 +119,17 @@ input.addEventListener('input', () => {
 
 pullStats();
 const statsTimer = startStatsPolling();
-connect();
+initPreferences({
+  onStart: () => {
+    state.hasStarted = true;
+    connect();
+  },
+  onSave: (preferences) => {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      send({ type: 'prefs', ...preferences });
+    }
+  },
+});
 
 window.addEventListener('pagehide', () => {
   clearInterval(statsTimer);

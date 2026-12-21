@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app import main
+from app.matching import DEFAULT_PREFERENCES, INTERESTS, LANGUAGES, MOODS
 from app.matchmaker import Matchmaker
 from app.moderation import ModerationConfig, ModerationStorageError, ModerationStore
 
@@ -16,6 +17,11 @@ def client(monkeypatch, tmp_path):
         ModerationStore(tmp_path / "moderation.sqlite3"),
     )
     monkeypatch.setattr(main, "connections_by_ip", {})
+    monkeypatch.setattr(main, "identities_by_ws", {})
+    network_counter = iter(range(1, 1000))
+    monkeypatch.setattr(
+        main, "ip_key", lambda _ip: f"{next(network_counter):064x}"
+    )
     # Context manager form keeps every connection on one event loop.
     # A real socket peer is always an IP address. The default TestClient peer
     # name is deliberately rejected by the production IP validator.
@@ -34,10 +40,29 @@ def test_app_startup_requires_ban_secret(monkeypatch):
 def pair(client, stack):
     """Open two sockets and return them paired, with the greetings consumed."""
     a = stack.enter_context(client.websocket_connect("/ws"))
+    a.send_json(
+        {
+            "type": "prefs",
+            "interests": ["cricket"],
+            "mood": "casual",
+            "language": "english",
+        }
+    )
     assert a.receive_json()["event"] == "waiting"
     b = stack.enter_context(client.websocket_connect("/ws"))
-    assert b.receive_json()["event"] == "connected"
-    assert a.receive_json()["event"] == "connected"
+    b.send_json(
+        {
+            "type": "prefs",
+            "interests": ["cricket"],
+            "mood": "casual",
+            "language": "english",
+        }
+    )
+    b_connected = b.receive_json()
+    a_connected = a.receive_json()
+    assert b_connected["event"] == a_connected["event"] == "connected"
+    assert b_connected["shared_interests"] == ["cricket"]
+    assert b_connected["match_quality"] == "great"
     return a, b
 
 
@@ -57,12 +82,38 @@ def test_index_served(client, monkeypatch, tmp_path):
     assert r.status_code == 200 and "<h1>hi</h1>" in r.text
 
 
+def test_matching_options_are_served_from_server_constants(client):
+    response = client.get("/api/matching-options")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "interests": list(INTERESTS),
+        "moods": list(MOODS),
+        "languages": list(LANGUAGES),
+    }
+    assert response.headers["cache-control"] == "no-store"
+
+
 def test_pair_and_relay(client, stack):
     a, b = pair(client, stack)
     a.send_json({"type": "msg", "text": "hi"})
     assert b.receive_json() == {"type": "msg", "text": "hi"}
     b.send_json({"type": "msg", "text": "hello"})
     assert a.receive_json() == {"type": "msg", "text": "hello"}
+
+
+def test_sensitive_message_is_not_relayed_and_connection_remains_usable(client, stack):
+    a, b = pair(client, stack)
+
+    a.send_json({"type": "msg", "text": "Visit hxxps://example[dot]com", "id": 17})
+    warning = a.receive_json()
+    assert warning["event"] == "moderation_warning"
+    assert warning["id"] == 17
+    assert warning["delivered"] is False
+    assert "does not count as a violation or ban" in warning["text"]
+
+    a.send_json({"type": "msg", "text": "Hello again"})
+    assert b.receive_json() == {"type": "msg", "text": "Hello again"}
 
 
 def test_replies_and_reactions_relay_within_the_chat(client, stack):
@@ -135,8 +186,13 @@ def test_replies_cannot_target_another_chat_message_id(client, stack):
 
 
 def test_message_without_partner(client, stack):
-    a = stack.enter_context(client.websocket_connect("/ws"))
+    a = stack.enter_context(
+        client.websocket_connect(
+            "/ws?interests=cricket&mood=casual&language=english"
+        )
+    )
     assert a.receive_json()["event"] == "waiting"
+    assert next(iter(main.matchmaker.preferences.values())) == DEFAULT_PREFERENCES
     a.send_json({"type": "msg", "text": "anyone?"})
     assert a.receive_json()["event"] == "no_partner"
 
@@ -179,6 +235,20 @@ def test_bad_frame_gets_error_and_connection_survives(client, stack):
     assert a.receive_json()["event"] == "error"
     a.send_json({"type": "msg", "text": "still here"})
     assert a.receive_json()["event"] == "no_partner"
+
+
+def test_invalid_initial_preferences_use_defaults(client, stack):
+    a = stack.enter_context(client.websocket_connect("/ws"))
+    a.send_json(
+        {
+            "type": "prefs",
+            "interests": ["music", 7],
+            "mood": "flirting",
+            "language": "english",
+        }
+    )
+    assert a.receive_json()["event"] == "waiting"
+    assert next(iter(main.matchmaker.preferences.values())) == DEFAULT_PREFERENCES
 
 
 def test_dropped_socket_is_cleaned_up(client):
@@ -307,8 +377,10 @@ def test_stats_endpoint_reports_live_numbers(client, stack):
     assert r.headers["cache-control"] == "no-store"
     assert r.json() == {
         "online": 2,
+        "people_online": 2,
         "chatting": 2,
         "waiting": 0,
+        "interest_counts": {},
         "messages_total": 1,
         "messages_per_minute": 1,
     }

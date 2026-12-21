@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import uuid
 from typing import Callable
 
 from .config import ModerationConfig
@@ -77,6 +78,7 @@ class ViolationMixin:
         # The device key is already a hash, and _canonical_ip passes hashes through.
         device = device_key(device_id) if device_id else None
         now = self.clock()
+        incident_id = uuid.uuid4().hex
         with self._write() as db:
             if message_fingerprint is not None:
                 # Record the rejected attempt separately without retaining its
@@ -86,12 +88,14 @@ class ViolationMixin:
                     VALUES (?, 'content_rejected', ?, ?)""",
                     (ip, message_fingerprint, now),
                 )
-            for identity in (ip, device):
+            identities = (("network", ip), ("device", device))
+            for identity_kind, identity in identities:
                 if identity is not None:
                     db.execute(
-                        """INSERT INTO moderation_violations (ip, event_type, reason, occurred_at)
-                        VALUES (?, 'content_violation', ?, ?)""",
-                        (identity, reason, now),
+                        """INSERT INTO moderation_violations
+                        (ip, event_type, reason, occurred_at, identity_kind, incident_id)
+                        VALUES (?, 'content_violation', ?, ?, ?, ?)""",
+                        (identity, reason, now, identity_kind, incident_id),
                     )
             count = max(
                 int(
@@ -110,6 +114,8 @@ class ViolationMixin:
                 "blocked_message" if reason == "blocked_term" else "warning_issued",
                 reason,
                 now,
+                identity_kind="network",
+                incident_id=incident_id,
             )
             _, review = self._score(
                 db,
@@ -122,8 +128,17 @@ class ViolationMixin:
             banned_until = None
             if duration is not None:
                 results = [
-                    self._apply_ban(db, identity, now, duration, reason, "automatic")
-                    for identity in (ip, device)
+                    self._apply_ban(
+                        db,
+                        identity,
+                        now,
+                        duration,
+                        reason,
+                        "automatic",
+                        identity_kind,
+                        incident_id,
+                    )
+                    for identity_kind, identity in identities
                     if identity is not None
                 ]
                 banned_until = max(results)

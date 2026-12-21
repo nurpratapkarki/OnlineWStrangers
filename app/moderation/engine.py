@@ -5,6 +5,7 @@ import re
 from .config import ModerationConfig
 from .filtering import MessageFilter, _fingerprint
 from .models import ModerationDecision
+from .privacy_filter import contains_sensitive_content
 from .store import ModerationStore
 
 _DEVICE_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,128}")
@@ -44,10 +45,11 @@ class ModerationEngine:
         )
 
     def check_connection(self, ip: str, device_id: str | None = None) -> ModerationDecision:
+        device_id = _clean_device_id(device_id)
         ban = self.check_ban(ip, device_id)
         if ban is not None:
             return ban
-        rate = self.store.check_connection(ip)
+        rate = self.store.check_connection(ip, device_id)
         return ModerationDecision(
             rate.allowed,
             rate_limited=not rate.allowed,
@@ -74,6 +76,13 @@ class ModerationEngine:
             return ModerationDecision(False, blocked=True, reason="message_too_long")
         if len(text) > self.config.max_filter_input:
             return ModerationDecision(False, blocked=True, reason="filter_input_too_long")
+        if contains_sensitive_content(text):
+            return ModerationDecision(
+                False,
+                warning=True,
+                blocked=True,
+                reason="sensitive_info",
+            )
         filtered = self.filter.evaluate(text)
         review = False
         if filtered.blocked or filtered.warning or filtered.suspicious:

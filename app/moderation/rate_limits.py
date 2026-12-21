@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import sqlite3
+import uuid
 from collections.abc import Sequence
 from typing import Callable
 
 from .config import ModerationConfig
 from .filtering import _fingerprint
+from .ip import device_key
 from .models import RateLimitResult
 
 
@@ -37,6 +39,7 @@ class RateLimitMixin:
         event_type: str,
         now: float,
         fingerprint: str | None = None,
+        device_ip: str | None = None,
     ) -> float | None:
         if table == "message_events":
             db.execute(
@@ -49,10 +52,20 @@ class RateLimitMixin:
                 (ip, now - self.config.cooldown_rejection_window),
             ).fetchone()["count"]
         else:
+            incident_id = uuid.uuid4().hex if device_ip is not None else None
             db.execute(
-                "INSERT INTO connection_events (ip, event_type, occurred_at) VALUES (?, ?, ?)",
-                (ip, event_type, now),
+                """INSERT INTO connection_events
+                (ip, event_type, occurred_at, identity_kind, incident_id)
+                VALUES (?, ?, ?, 'network', ?)""",
+                (ip, event_type, now, incident_id),
             )
+            if device_ip is not None:
+                db.execute(
+                    """INSERT INTO connection_events
+                    (ip, event_type, occurred_at, identity_kind, incident_id)
+                    VALUES (?, ?, ?, 'device', ?)""",
+                    (device_ip, event_type, now, incident_id),
+                )
             count = db.execute(
                 """SELECT COUNT(*) AS count FROM connection_events
                 WHERE ip = ? AND event_type LIKE '%rejected' AND occurred_at > ?""",
@@ -210,15 +223,25 @@ class RateLimitMixin:
             self._maybe_cleanup(db, now)
             return 0.0
 
-    def check_connection(self, ip: str) -> RateLimitResult:
+    def check_connection(
+        self, ip: str, device_id: str | None = None
+    ) -> RateLimitResult:
         """Persistently rate-limit WebSocket/session creation."""
 
         ip = self._canonical_ip(ip)
+        device_ip = device_key(device_id) if device_id else None
         now = self.clock()
         with self._write() as db:
             cooldown = self._cooldown_until(db, ip, now)
             if cooldown is not None:
-                self._record_rejection(db, "connection_events", ip, "cooldown_rejected", now)
+                self._record_rejection(
+                    db,
+                    "connection_events",
+                    ip,
+                    "cooldown_rejected",
+                    now,
+                    device_ip=device_ip,
+                )
                 remaining = max(0.0, cooldown - now)
                 self._audit(
                     db,
@@ -239,16 +262,31 @@ class RateLimitMixin:
                     hits, self.config.connection_limit, self.config.connection_window, now
                 )
                 cooldown_until = self._record_rejection(
-                    db, "connection_events", ip, "rate_rejected", now
+                    db,
+                    "connection_events",
+                    ip,
+                    "rate_rejected",
+                    now,
+                    device_ip=device_ip,
                 )
                 retry = max(
                     wait, max(0.0, (cooldown_until - now)) if cooldown_until is not None else 0.0
                 )
                 self._audit(db, ip, "rate_limit_rejection", "connection_limit", now, duration=retry)
                 return RateLimitResult(False, retry, "connection", cooldown_until is not None)
+            incident_id = uuid.uuid4().hex if device_ip is not None else None
             db.execute(
-                "INSERT INTO connection_events (ip, event_type, occurred_at) VALUES (?, 'accepted', ?)",
-                (ip, now),
+                """INSERT INTO connection_events
+                (ip, event_type, occurred_at, identity_kind, incident_id)
+                VALUES (?, 'accepted', ?, 'network', ?)""",
+                (ip, now, incident_id),
             )
+            if device_ip is not None:
+                db.execute(
+                    """INSERT INTO connection_events
+                    (ip, event_type, occurred_at, identity_kind, incident_id)
+                    VALUES (?, 'accepted', ?, 'device', ?)""",
+                    (device_ip, now, incident_id),
+                )
             self._maybe_cleanup(db, now)
             return RateLimitResult(True)

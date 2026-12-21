@@ -8,11 +8,11 @@ OnlineWStrangers is a lightweight, browser-based chat that pairs people with an 
   ![Chat demo](docs/demo.gif)
 -->
 
-Chats and connection state are held in server memory. Message content is relayed to the current partner and is not saved by the application. Abuse enforcement stores canonicalized client IP addresses, event timestamps, hashed duplicate-message fingerprints, bans, and audit records in a local SQLite database; IP addresses can identify or be shared by multiple people. There are no accounts or message history. This is not a guarantee of anonymity or confidentiality at the network, browser, hosting, or server-operator level. Avoid sharing personal or sensitive information.
+Chats, connection state, and matching preferences are held in server memory. Preference choices may also be kept in the browser's local storage; the server discards them when the connection ends and does not write them to the moderation database. Message content is relayed to the current partner and is not saved by the application. Before relay, an in-memory best-effort filter checks outgoing text for links, phone numbers, and structured personal information; a match is not sent, and creates neither a violation nor a ban. The filter may miss obfuscated content or block harmless text. Abuse enforcement stores canonicalized client IP addresses, event timestamps, hashed duplicate-message fingerprints, bans, and audit records in a local SQLite database; IP addresses can identify or be shared by multiple people. There are no accounts or message history. This is not a guarantee of anonymity or confidentiality at the network, browser, hosting, or server-operator level. Avoid sharing personal or sensitive information.
 
 ## Features
 
-- Automatically pairs each new connection with the next person waiting.
+- Matches by shared interests, mood, and language, then relaxes to random matching so searches do not wait indefinitely.
 - Relays text messages and typing indicators between chat partners.
 - Replies to a specific message, shown as a quoted bubble above the reply with a "You replied to Stranger" style label.
 - Emoji reactions on any message, with one reaction per person.
@@ -21,6 +21,7 @@ Chats and connection state are held in server memory. Message content is relayed
 - Lets either person leave a conversation and find another partner.
 - Shows live online, chatting, waiting, and message counts.
 - Applies persistent, shared per-IP message and connection rate limits.
+- Stops outgoing messages that appear to contain links, phone numbers, or structured personal information, with a warning and no ban.
 - Filters configured English and Nepali terms, with conservative evasion detection.
 - Records rolling violations, escalating bans, and privacy-conscious audit events.
 - Provides a responsive interface for desktop, tablet, phone, and landscape phone, with light and dark color schemes and a strict two-color palette.
@@ -58,6 +59,7 @@ Start the development server:
 
 ```bash
 export BAN_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export EVIDENCE_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
 uvicorn app.main:app --reload
 ```
 
@@ -65,7 +67,10 @@ Keep the same `BAN_SECRET` value when restarting the app; changing or losing it
 prevents the server from matching existing moderation records. Store it securely
 and never commit it to the repository.
 
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Open the same address in a second browser window or device to test matching and chat. The server serves the interface from `app/static/` and automatically opens a WebSocket connection when the page loads.
+Keep `EVIDENCE_KEY` stable while encrypted report evidence or preserved reports
+need to be decrypted. Store it separately from `BAN_SECRET` and never commit it.
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Choose preferences and start a search; open the same address in a second browser window or device to test matching and chat. The server serves the interface from `app/static/`.
 
 To allow other devices on your local network to connect, bind Uvicorn to all interfaces:
 
@@ -92,6 +97,7 @@ concurrent SQLite writes.
 ## How to use
 
 - **Chat:** When another visitor is available, the server pairs you automatically. Send a message using the input field.
+- **Preferences:** Before searching, choose up to five interests, a mood, and a language. Use **Preferences** to change them later; updated choices are used for your current wait or next search. Choices are kept in browser local storage and in server memory only while connected.
 - **Next:** Select **Next** to leave the current partner and look for another. While connected, the button asks for confirmation before switching.
 - **Exit:** Select **Exit** to leave the chat and close your connection.
 - **Text commands:** `/next` switches partners and `/exit` leaves the chat.
@@ -105,7 +111,15 @@ concurrent SQLite writes.
 
 Messages are limited to 2,000 characters and are rejected rather than silently
 truncated. The original message is relayed unchanged only after moderation allows
-it. The filter applies Unicode NFKC normalization, case folding, whitespace and
+it. Before other content moderation, a best-effort privacy filter examines messages
+in memory for URLs/domains, email addresses, phone numbers (including common
+obfuscations and spoken digits), social handles, IP addresses, coordinates, street
+addresses, postal codes, labeled identifiers, and explicit credentials. A match is
+not relayed and produces a warning only: it is not saved, counted as a violation,
+or used to ban the sender. Names or ages alone are not targeted. This heuristic can
+miss novel obfuscations and can also flag harmless text; it is not a guarantee that
+all personal information will be detected. The regular moderation filter applies
+Unicode NFKC normalization, case folding, whitespace and
 word-boundary-aware phrase matching, and conservative punctuation, repeated-letter,
 and Greek/Cyrillic homoglyph detection. It does not flag every non-ASCII character;
 ordinary Nepali and other non-Latin writing remains valid.
@@ -132,7 +146,12 @@ variables provide common deployment overrides:
 | Variable | Purpose |
 | --- | --- |
 | `BAN_SECRET` | Required stable secret used to hash IP and device identifiers for moderation storage. |
+| `EVIDENCE_KEY` | Required Fernet key kept separately from `BAN_SECRET`; encrypts reported IPs for threats and minor-safety reports. |
 | `ONLINEWSTRANGERS_MODERATION_DB` | SQLite database path (default `onlinewstrangers.sqlite3`). |
+| `DASHBOARD_SECRET` | Required dashboard signing secret (at least 32 characters). |
+| `DASHBOARD_AUTH_DB` | Separate dashboard account/session database (default `dashboard_auth.sqlite3`). |
+| `DASHBOARD_ALLOW_INSECURE_LOCALHOST` | Set to `1` only for localhost testing; Secure cookies remain enabled for non-loopback clients. |
+| `DASHBOARD_HOST` / `DASHBOARD_PORT` | Dashboard bind address and port (default `127.0.0.1:8001`). |
 | `ONLINEWSTRANGERS_WARNING_TERMS` / `ONLINEWSTRANGERS_BLOCKED_TERMS` | Comma-separated term lists that replace the defaults. |
 | `ONLINEWSTRANGERS_MAX_MESSAGE_LENGTH` / `ONLINEWSTRANGERS_MAX_FILTER_INPUT` | Transport and filter input caps. |
 | `ONLINEWSTRANGERS_BURST_LIMIT` / `ONLINEWSTRANGERS_MESSAGES_PER_MINUTE` | Persistent message-rate thresholds. |
@@ -176,10 +195,53 @@ store.manual_unban("203.0.113.8", "appeal accepted")
 store.cleanup_expired_data()
 ```
 
-The default retention period is 30 days. `cleanup_expired_data()` removes old event
-and audit rows and old revoked/expired bans, but never an active ban. Restrict access
-to the SQLite file, choose a retention period appropriate to your jurisdiction, and
-document the processing of IP addresses for your users.
+The operator CLI lives in `app/admin/`. Every command, including report viewing,
+asks for confirmation before it runs:
+
+```text
+python -m app.admin.moderate list-reports
+python -m app.admin.moderate show-report <id>
+python -m app.admin.moderate ban <id> --identity network|device|both --duration 10m|3d|14d|permanent --reason "..."
+python -m app.admin.moderate unban <id> [--identity network|device|both] [--reason "..."]
+python -m app.admin.moderate dismiss <id>
+python -m app.admin.moderate preserve <id>
+python -m app.admin.moderate export-evidence <id> [--output PATH]
+```
+
+Unban defaults to both identities recorded for the report. Dismissal, preservation,
+bans, and unbans are recorded in the moderation audit log with source `manual`.
+Preservation is performed through this CLI; it exempts the report snapshot and any
+encrypted evidence from automatic retention cleanup.
+
+The default retention period is 30 days for existing event and audit rows and old
+revoked/expired bans; active bans are not removed. Report snapshots are automatically
+removed after 14 days unless preserved. Threats and minor-safety reports also contain
+the reported user's raw IP and capture time encrypted with `EVIDENCE_KEY`; that
+encrypted evidence is removed after 60 days unless preserved. A periodic cleanup
+also runs while the server is active. The CLI exports a preserved report as a
+plain-text evidence file.
+
+Chat text is not retained during normal operation. The server keeps only the last
+20 delivered messages in memory for each active conversation so a reporter can
+include a snapshot; that snapshot is stored only when a report is submitted. Restrict
+access to the SQLite file and both secrets, and document this processing for users.
+
+### Private review dashboard
+
+The review dashboard runs as a separate process and opens the moderation database
+with SQLite read-only mode. Create its single admin account with
+`python -m app.admin.create_dashboard_admin`; the password is entered through
+`getpass` and stored as a scrypt hash. Set `DASHBOARD_SECRET` to a separate random
+value, then run `python -m app.admin.dashboard`. It binds to `127.0.0.1:8001` by
+default; use an SSH tunnel to
+reach it remotely. The account and login sessions live in `DASHBOARD_AUTH_DB`, not
+in the moderation database. The login cookie is Secure by default; the
+`DASHBOARD_ALLOW_INSECURE_LOCALHOST=1` exception applies only to loopback requests.
+
+Connection records pair the network and device HMAC keys with an incident ID so the
+dashboard can warn when a network ban is associated with more than three distinct
+devices seen in the last 30 days. Those connection records follow the existing
+30-day retention policy.
 
 SQLite runs in WAL mode with foreign keys and a five-second busy timeout. This is a
 good fit for one ASGI worker and modest write volume. It remains a single-writer
@@ -192,11 +254,13 @@ shared moderation store; this application does not add Redis or another service.
 | --- | --- |
 | `GET /` | Serves the chat interface. |
 | `GET /api/stats` | Returns live aggregate counters as JSON. |
-| `WS /ws` | Accepts chat, typing, reaction, next, and exit events. |
+| `GET /api/matching-options` | Returns the server-supported preference choices. |
+| `WS /ws` | Accepts preferences, chat, typing, reaction, next, and exit events. |
 
 The WebSocket endpoint accepts JSON frames with these client event types:
 
 ```json
+{"type":"prefs","interests":["cricket","music"],"mood":"casual","language":"english"}
 {"type":"msg","text":"Hello","id":1,"message_id":"k3x9-1"}
 {"type":"msg","text":"Same here","id":2,"message_id":"k3x9-2","reply_to":"p7q2-5"}
 {"type":"reaction","message_id":"p7q2-5","emoji":"👍","active":true}
@@ -207,15 +271,37 @@ The WebSocket endpoint accepts JSON frames with these client event types:
 
 Message frames carry an integer `id` that is local to the sender, and a string `message_id` that identifies the message to both people in the chat. A reply adds `reply_to`, the `message_id` of the message being answered; the browser looks the quoted text up from messages it already displays, so the quote is never sent over the wire. A reaction frame names the target `message_id`, one of the supported emoji (❤️ 😂 👍 😮 😢), and whether it is being added (`active: true`) or removed (`active: false`). If a message is rejected, the server includes the integer `id` in its notification so the browser can mark the message as not sent.
 
-The server responds with message frames, reaction frames, typing events, and system events such as `waiting`, `connected`, `partner_left`, `no_partner`, `rate_limited`, `moderation_warning`, and `restricted`.
+The preferences frame is sent first after opening the socket. The server validates
+it, drops unknown interests, removes duplicates, and keeps at most five tags. Missing
+or malformed preferences use neutral defaults. Preferences are held only in memory
+for the active connection and are never written to the moderation database. The
+browser can remember selections in its own local storage. `GET /api/matching-options`
+supplies the interest, mood, and language choices from the server's definitions.
+Matching uses the longest queue wait to relax its preference thresholds at four and
+ten seconds; after ten seconds it can pair without a score or language match.
 
-`GET /api/stats` returns an object with `online`, `chatting`, `waiting`, `messages_total`, and `messages_per_minute` fields. These are aggregate in-memory counters; the endpoint does not return message text or user identities.
+The server responds with message frames, reaction frames, typing events, and system
+events such as `waiting`, `connected`, `icebreaker`, `queue_cooldown`, `partner_left`,
+`no_partner`, `rate_limited`, `moderation_warning`, and `restricted`. A `connected`
+event includes `shared_interests` and `match_quality`. A user who presses Next more
+than six times within 30 seconds must wait ten seconds before searching again.
+
+`GET /api/stats` returns aggregate `online` and `people_online` totals, `chatting`,
+`waiting`, message totals, and `interest_counts`. Interest counts include only people
+who are waiting or chatting, and an interest is omitted when fewer than three people
+selected it. These are in-memory aggregate counts; the endpoint returns no message
+text or user identifiers.
 
 ## Project layout
 
 ```text
 app/
+  admin/
+    create_dashboard_admin.py  Create the single dashboard admin account
+    dashboard.py               Private, read-only moderation review dashboard
+    moderate.py                Confirmed report and ban management CLI
   main.py                   FastAPI routes and WebSocket handling
+  matching.py               Server preference choices and matching rules
   matchmaker.py             In-memory pairing, relay, and statistics
   moderation/
     __init__.py             Stable public imports for the moderation package
@@ -246,6 +332,7 @@ app/
       app.js                 Compatibility entry point
       main.js                Startup and event wiring
       dom.js                 DOM element lookups
+      preferences.js         Browser preference controls and persistence
       state.js               Shared mutable state
       viewport.js            Mobile viewport and keyboard handling
       stats.js               Live statistics ticker
@@ -267,7 +354,7 @@ pyproject.toml               Package metadata and development dependencies
 ## Design decisions
 
 - **Text only, no file sharing.** Files are where most abuse, malware, and legal exposure on anonymous chat sites come from, so the app deliberately relays text and nothing else.
-- **No message storage.** Messages pass through server memory to the partner and are not written anywhere. Duplicate-message detection stores only SHA-256 fingerprints, and audit records hold reasons and durations rather than conversations.
+- **Limited report evidence.** Chat messages are not saved during ordinary operation. The active conversation keeps only its last 20 delivered messages in memory; a report saves that snapshot under its retention rules. Duplicate-message detection stores only SHA-256 fingerprints.
 - **Bans expire and escalate.** IP addresses are shared by people on the same network or mobile carrier, so punishments start as a warning and grow from minutes to hours to days. Permanent bans are only possible through an explicit operator action.
 - **SQLite is the source of truth for enforcement.** Limits and bans survive restarts and apply across sockets, while socket-local strikes quickly cut off a connection that keeps misbehaving.
 - **Moderation is split by responsibility.** Filtering, storage, and policy live in separate modules; the public import path `app.moderation` stayed stable.

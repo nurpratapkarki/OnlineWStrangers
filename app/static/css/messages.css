@@ -62,7 +62,26 @@
   .ticker .live { padding: 10px 12px; gap: 6px; font-size: 10px; }
   .ticker .stat { padding: 10px 12px; font-size: 11px; }
 
-  .chat-header { padding: 12px 14px; gap: 8px; }
+  .chat-header {
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    gap: 8px;
+  }
+  .chat-header .brand {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .chat-header .brand-link {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .chat-actions {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .chat-actions .btn.quiet { min-height: 44px; }
   .brand-mark { width: 30px; height: 30px; }
   .chat-header .brand p { display: none; }
 
@@ -129,6 +148,8 @@
 
 @media (max-width: 375px) {
   .chat-header { padding: 10px 12px; }
+  .chat-actions { gap: 6px; }
+  .chat-actions .btn.quiet { padding: 7px 9px; }
   #log { padding: 12px 10px; }
   .bubble { max-width: 90%; font-size: 14px; padding: 8px 10px; }
   .message-row { max-width: 90%; }

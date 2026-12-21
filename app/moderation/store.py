@@ -12,6 +12,7 @@ from .config import ModerationConfig
 from .ip import ip_key
 from .rate_limits import RateLimitMixin
 from .retention import RetentionMixin
+from .reports import ReportingMixin
 from .schema import initialize_schema
 from .violations import ViolationMixin
 
@@ -20,7 +21,9 @@ class ModerationStorageError(RuntimeError):
     """The moderation database could not safely complete an operation."""
 
 
-class ModerationStore(AuditMixin, BanMixin, RateLimitMixin, ViolationMixin, RetentionMixin):
+class ModerationStore(
+    AuditMixin, BanMixin, RateLimitMixin, ViolationMixin, RetentionMixin, ReportingMixin
+):
     """SQLite repository for rate events, violations, bans and audits."""
 
     def __init__(

@@ -23,11 +23,14 @@ class AuditMixin:
         duration: float | None = None,
         source: str = "automatic",
         metadata: Mapping[str, Any] | None = None,
+        identity_kind: str = "network",
+        incident_id: str | None = None,
     ) -> None:
         db.execute(
             """INSERT INTO moderation_audit_events
-            (event_id, ip, event_type, reason, occurred_at, duration, source, metadata_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (event_id, ip, event_type, reason, occurred_at, duration, source, metadata_json,
+             identity_kind, incident_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 str(uuid.uuid4()),
                 ip,
@@ -37,5 +40,7 @@ class AuditMixin:
                 duration,
                 source,
                 self._metadata(metadata),
+                identity_kind,
+                incident_id,
             ),
         )

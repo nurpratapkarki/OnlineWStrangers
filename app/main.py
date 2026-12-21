@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import json
 import logging
@@ -10,6 +11,14 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.matching import (
+    DEFAULT_PREFERENCES,
+    INTERESTS,
+    LANGUAGES,
+    MOODS,
+    MatchingPreferences,
+    preferences_from_frame,
+)
 from app.matchmaker import Matchmaker
 from app.moderation import (
     ModerationConfig,
@@ -19,7 +28,9 @@ from app.moderation import (
     ModerationStore,
     resolve_client_ip,
 )
-from app.moderation.ip import validate_ban_secret
+from app.moderation.ip import device_key, ip_key, validate_ban_secret
+from app.moderation.evidence import EvidenceKeyError, validate_evidence_key
+from app.moderation.reports import REPORT_CATEGORIES
 from app.ratelimit import SlidingWindowLimiter
 
 # --------------------------------------------------
@@ -33,12 +44,35 @@ CHAT_FILE = STATIC_DIR / "index.html"
 
 # Rejected messages tolerated per minute before the socket is closed.
 STRIKE_RULES = ((5, 60.0),)
+PREFERENCE_FRAME_TIMEOUT_SECONDS = 0.1
 
 CLOSE_NORMAL = 1000
 CLOSE_POLICY = 1008
 CLOSE_TRY_AGAIN_LATER = 1013
 
 logger = logging.getLogger(__name__)
+
+
+async def _receive_initial_preferences(
+    ws: WebSocket,
+) -> tuple[MatchingPreferences, str | None, asyncio.Task[str] | None]:
+    """Wait briefly for the prefs-first protocol while retaining legacy clients."""
+
+    pending_receive = asyncio.create_task(ws.receive_text())
+    completed, _ = await asyncio.wait(
+        (pending_receive,), timeout=PREFERENCE_FRAME_TIMEOUT_SECONDS
+    )
+    if not completed:
+        return DEFAULT_PREFERENCES, None, pending_receive
+    raw = pending_receive.result()
+
+    try:
+        frame = json.loads(raw)
+    except (ValueError, TypeError):
+        return DEFAULT_PREFERENCES, raw, None
+    if isinstance(frame, dict) and frame.get("type") == "prefs":
+        return preferences_from_frame(frame), None, None
+    return DEFAULT_PREFERENCES, raw, None
 
 
 # --------------------------------------------------
@@ -49,7 +83,29 @@ logger = logging.getLogger(__name__)
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     validate_ban_secret()
-    yield
+    validate_evidence_key()
+    try:
+        await asyncio.to_thread(moderation_store.cleanup_expired_data)
+    except ModerationStorageError:
+        logger.exception("Moderation retention cleanup failed during startup")
+        raise
+
+    cleanup_task = asyncio.create_task(_periodic_retention_cleanup())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await cleanup_task
+
+
+async def _periodic_retention_cleanup() -> None:
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await asyncio.to_thread(moderation_store.cleanup_expired_data)
+        except ModerationStorageError:
+            logger.exception("Periodic moderation retention cleanup failed")
 
 
 app = FastAPI(lifespan=lifespan)
@@ -61,6 +117,7 @@ moderation_store = ModerationStore(
     config=moderation_config,
 )
 connections_by_ip: dict[str, set[WebSocket]] = {}
+identities_by_ws: dict[WebSocket, tuple[str, str | None]] = {}
 
 
 def _moderation_engine() -> ModerationEngine:
@@ -92,6 +149,18 @@ async def chat() -> FileResponse:
 async def stats() -> JSONResponse:
     return JSONResponse(
         matchmaker.stats(),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/matching-options")
+async def matching_options() -> JSONResponse:
+    return JSONResponse(
+        {
+            "interests": INTERESTS,
+            "moods": MOODS,
+            "languages": LANGUAGES,
+        },
         headers={"Cache-Control": "no-store"},
     )
 
@@ -155,6 +224,29 @@ async def _send_temporary_failure(ws: WebSocket, frame: dict | None = None) -> N
     )
 
 
+async def _matchmaking_eligibility(ws: WebSocket) -> bool:
+    identity = identities_by_ws.get(ws)
+    if identity is None:
+        return False
+    try:
+        existing_ban = _moderation_engine().check_ban(*identity)
+    except ModerationStorageError:
+        logger.exception("Moderation storage failed while checking queue eligibility")
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+            await _send_temporary_failure(ws)
+            await ws.close(code=CLOSE_TRY_AGAIN_LATER)
+        return False
+    if existing_ban is not None:
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+            await _send_restriction(ws, math.ceil(existing_ban.retry_after))
+            await ws.close(code=CLOSE_POLICY)
+        return False
+    return True
+
+
+matchmaker.set_eligibility_check(_matchmaking_eligibility)
+
+
 async def _restrict_other_connections(
     ip: str,
     current: WebSocket,
@@ -211,23 +303,27 @@ async def handle_frame(
 ) -> int | None:
     """Process one client frame. Returns a close code when needed."""
 
+    frame = None
     try:
-        existing_ban = _moderation_engine().check_ban(ip, device_id)
-    except ModerationStorageError:
-        logger.exception("Moderation storage failed while checking an active ban")
-        await _send_temporary_failure(ws)
-        return CLOSE_TRY_AGAIN_LATER
-    if existing_ban is not None:
-        await _send_restriction(ws, math.ceil(existing_ban.retry_after))
-        return CLOSE_POLICY
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            frame = parsed
+    except (ValueError, TypeError):
+        pass
 
-    try:
-        frame = json.loads(raw)
-        if not isinstance(frame, dict):
-            raise TypeError("frame must be an object")
-        kind = frame["type"]
+    kind = frame.get("type") if frame is not None else None
+    if kind != "report":
+        try:
+            existing_ban = _moderation_engine().check_ban(ip, device_id)
+        except ModerationStorageError:
+            logger.exception("Moderation storage failed while checking an active ban")
+            await _send_temporary_failure(ws)
+            return CLOSE_TRY_AGAIN_LATER
+        if existing_ban is not None:
+            await _send_restriction(ws, math.ceil(existing_ban.retry_after))
+            return CLOSE_POLICY
 
-    except (ValueError, KeyError, TypeError):
+    if frame is None or not isinstance(kind, str):
         await ws.send_json(
             {
                 "type": "system",
@@ -237,7 +333,100 @@ async def handle_frame(
         )
         return None
 
-    if kind == "msg":
+    if kind == "report":
+        category = frame.get("category")
+        message_id = frame.get("message_id")
+        if (
+            not isinstance(category, str)
+            or category not in REPORT_CATEGORIES
+            or (
+                message_id is not None
+                and (
+                    not isinstance(message_id, str)
+                    or not 1 <= len(message_id) <= 100
+                    or not matchmaker.has_message(ws, message_id)
+                )
+            )
+        ):
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "report_error",
+                    "text": "That report could not be submitted.",
+                }
+            )
+            return None
+
+        report_context = matchmaker.report_context(ws)
+        reporter_identity = identities_by_ws.get(ws)
+        if report_context is None or reporter_identity is None:
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "report_error",
+                    "text": "You can only report someone while chatting with them.",
+                }
+            )
+            return None
+
+        partner, conversation_id, snapshot = report_context
+        reported_identity = identities_by_ws.get(partner)
+        if (
+            reported_identity is None
+            or not reporter_identity[1]
+            or not reported_identity[1]
+        ):
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "report_error",
+                    "text": "That report could not be submitted.",
+                }
+            )
+            return None
+
+        try:
+            moderation_store.record_report(
+                conversation_id,
+                category,
+                reporter_identity[0],
+                reporter_identity[1],
+                reported_identity[0],
+                reported_identity[1],
+                snapshot,
+                reported_raw_ip=reported_identity[0],
+            )
+        except ModerationStorageError:
+            logger.exception("Moderation storage failed while recording a report")
+            await _send_temporary_failure(ws)
+            return CLOSE_TRY_AGAIN_LATER
+        except EvidenceKeyError:
+            logger.exception("Evidence encryption failed while recording a report")
+            await _send_temporary_failure(ws)
+            return CLOSE_TRY_AGAIN_LATER
+        except ValueError:
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "report_error",
+                    "text": "That report could not be submitted.",
+                }
+            )
+            return None
+
+        matchmaker.mark_reported_pair(ws, partner)
+        await ws.send_json(
+            {
+                "type": "system",
+                "event": "report_received",
+                "text": "Thanks. We received your report.",
+            }
+        )
+
+    elif kind == "prefs":
+        await matchmaker.set_preferences(ws, preferences_from_frame(frame))
+
+    elif kind == "msg":
         text = frame.get("text", "")
         if not isinstance(text, str):
             await ws.send_json(
@@ -285,6 +474,10 @@ async def handle_frame(
 
             if decision.rate_limited:
                 return await reject_message(ws, frame, decision.retry_after, limits)
+
+            if decision.reason == "sensitive_info":
+                await _send_moderation_warning(ws, frame, decision, delivered=False)
+                return None
 
             if decision.blocked and decision.reason == "blocked_term" and not decision.banned:
                 await _send_moderation_warning(ws, frame, decision, delivered=False)
@@ -362,19 +555,27 @@ async def _send_moderation_warning(
     """Use the established public WebSocket response without leaking rule data."""
 
     msg_id = frame.get("id")
+    if decision.reason == "sensitive_info":
+        text = (
+            "This message was not sent because it may contain a link, phone number, "
+            "or personal information. Remove it and try again. This privacy warning "
+            "does not count as a violation or ban."
+        )
+    else:
+        text = (
+            "Please keep messages respectful. "
+            + (
+                "This message was delivered. "
+                if delivered
+                else "This message was not delivered. "
+            )
+            + "Further violations may temporarily block you from chatting."
+        )
     await ws.send_json(
         {
             "type": "system",
             "event": "moderation_warning",
-            "text": (
-                "Please keep messages respectful. "
-                + (
-                    "This message was delivered. "
-                    if delivered
-                    else "This message was not delivered. "
-                )
-                + "Further violations may temporarily block you from chatting."
-            ),
+            "text": text,
             "id": msg_id if isinstance(msg_id, int) else None,
             "violations": decision.violation_count,
             "delivered": delivered,
@@ -440,11 +641,38 @@ async def ws_endpoint(ws: WebSocket) -> None:
     limits = ConnLimits()
     close_code = CLOSE_NORMAL
     connections_by_ip.setdefault(ip, set()).add(ws)
+    identities_by_ws[ws] = (ip, device_id)
+    pending_receive: asyncio.Task[str] | None = None
 
     try:
-        await matchmaker.connect(ws)
+        preferences, pending_raw, pending_receive = await _receive_initial_preferences(ws)
+        try:
+            existing_ban = _moderation_engine().check_ban(ip, device_id)
+        except ModerationStorageError:
+            logger.exception("Moderation storage failed before queueing a connection")
+            await _send_temporary_failure(ws)
+            await ws.close(code=CLOSE_TRY_AGAIN_LATER)
+            return
+        if existing_ban is not None:
+            await _send_restriction(ws, math.ceil(existing_ban.retry_after))
+            await ws.close(code=CLOSE_POLICY)
+            return
+
+        await matchmaker.connect(
+            ws,
+            preferences=preferences,
+            network_hash=ip_key(ip),
+            device_hash=device_key(device_id) if device_id else None,
+        )
         while True:
-            raw = await ws.receive_text()
+            if pending_raw is not None:
+                raw = pending_raw
+                pending_raw = None
+            elif pending_receive is not None:
+                raw = await pending_receive
+                pending_receive = None
+            else:
+                raw = await ws.receive_text()
 
             code = await handle_frame(
                 ws,
@@ -462,8 +690,16 @@ async def ws_endpoint(ws: WebSocket) -> None:
         return
 
     finally:
+        if pending_receive is not None:
+            if not pending_receive.done():
+                pending_receive.cancel()
+            with contextlib.suppress(
+                asyncio.CancelledError, RuntimeError, WebSocketDisconnect
+            ):
+                await pending_receive
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await matchmaker.disconnect(ws)
+        identities_by_ws.pop(ws, None)
         ip_connections = connections_by_ip.get(ip)
         if ip_connections is not None:
             ip_connections.discard(ws)

@@ -50,4 +50,16 @@ class RetentionMixin:
                OR (ends_at IS NOT NULL AND ends_at < ? AND expired_logged_at IS NOT NULL)""",
             (cutoff, cutoff),
         ).rowcount
+        deleted["report_snapshots"] = db.execute(
+            """UPDATE moderation_reports
+            SET snapshot_json = 'null', snapshot_deleted_at = ?
+            WHERE created_at < ? AND preserved_at IS NULL AND snapshot_json != 'null'""",
+            (now, now - 14 * 24 * 60 * 60),
+        ).rowcount
+        deleted["report_evidence"] = db.execute(
+            """UPDATE moderation_reports
+            SET evidence_ciphertext = NULL
+            WHERE created_at < ? AND preserved_at IS NULL AND evidence_ciphertext IS NOT NULL""",
+            (now - 60 * 24 * 60 * 60,),
+        ).rowcount
         return deleted

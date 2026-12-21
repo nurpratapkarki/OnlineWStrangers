@@ -1,0 +1,222 @@
+import { preferencesButton, preferencesDialog } from './dom.js';
+import { state } from './state.js';
+
+const STORAGE_KEY = 'match_preferences';
+const DEFAULT_PREFERENCES = { interests: [], mood: 'any', language: 'any' };
+const MAX_INTERESTS = 5;
+
+const MOOD_LABELS = {
+  any: 'Any mood',
+  casual: 'Casual',
+  vent: 'I want to vent',
+  language_practice: 'Language practice',
+  study_buddy: 'Study buddy',
+  play_a_game: 'Play a game',
+};
+
+const LANGUAGE_LABELS = {
+  any: 'Any language',
+  nepali: 'Nepali',
+  english: 'English',
+};
+
+let matchingOptions = null;
+let currentPreferences = { ...DEFAULT_PREFERENCES };
+let browserStorageAvailable = true;
+
+function isStringList(value) {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function normalizePreferences(value) {
+  if (!value || typeof value !== 'object' || !matchingOptions) {
+    return { ...DEFAULT_PREFERENCES };
+  }
+
+  const allowedInterests = new Set(matchingOptions.interests);
+  const interests = [];
+  if (Array.isArray(value.interests)) {
+    for (const interest of value.interests) {
+      if (typeof interest === 'string' &&
+          allowedInterests.has(interest) &&
+          !interests.includes(interest)) {
+        interests.push(interest);
+        if (interests.length === MAX_INTERESTS) break;
+      }
+    }
+  }
+
+  return {
+    interests,
+    mood: matchingOptions.moods.includes(value.mood) ? value.mood : 'any',
+    language: matchingOptions.languages.includes(value.language) ? value.language : 'any',
+  };
+}
+
+function loadSavedPreferences() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    return saved ? normalizePreferences(JSON.parse(saved)) : { ...DEFAULT_PREFERENCES };
+  } catch {
+    browserStorageAvailable = false;
+    return { ...DEFAULT_PREFERENCES };
+  }
+}
+
+export function getPreferences() {
+  return {
+    interests: [...currentPreferences.interests],
+    mood: currentPreferences.mood,
+    language: currentPreferences.language,
+  };
+}
+
+export async function initPreferences({ onStart, onSave }) {
+  const form = document.getElementById('preferences-form');
+  const interestOptions = document.getElementById('interest-options');
+  const interestCount = document.getElementById('interest-count');
+  const moodSelect = document.getElementById('mood-select');
+  const languageSelect = document.getElementById('language-select');
+  const hint = document.getElementById('preferences-hint');
+  const error = document.getElementById('preferences-error');
+  const storageNote = document.getElementById('preferences-storage-note');
+  const cancel = document.getElementById('preferences-cancel');
+  const submit = document.getElementById('preferences-submit');
+  let draftPreferences = { ...DEFAULT_PREFERENCES };
+  let interestButtons = [];
+
+  function showPreferences() {
+    draftPreferences = normalizePreferences(currentPreferences);
+    for (const button of interestButtons) {
+      button.setAttribute(
+        'aria-pressed',
+        String(draftPreferences.interests.includes(button.dataset.interest)),
+      );
+    }
+    interestCount.textContent = `${draftPreferences.interests.length} of ${MAX_INTERESTS} selected`;
+    moodSelect.value = draftPreferences.mood;
+    languageSelect.value = draftPreferences.language;
+    cancel.hidden = !state.hasStarted;
+    submit.textContent = state.hasStarted ? 'Save preferences' : 'Start chatting';
+    hint.textContent = state.paired
+      ? 'Changes will be used the next time you search.'
+      : state.ws?.readyState === WebSocket.OPEN
+        ? 'Changes apply to your current search.'
+        : 'Your choices are saved in this browser and used for your next search.';
+    error.hidden = true;
+    preferencesDialog.showModal();
+  }
+
+  function updateDraftInterests() {
+    draftPreferences.interests = interestButtons
+      .filter((button) => button.getAttribute('aria-pressed') === 'true')
+      .map((button) => button.dataset.interest);
+    interestCount.textContent = `${draftPreferences.interests.length} of ${MAX_INTERESTS} selected`;
+  }
+
+  preferencesButton.addEventListener('click', showPreferences);
+  cancel.addEventListener('click', () => preferencesDialog.close());
+  preferencesDialog.addEventListener('cancel', (event) => {
+    if (!state.hasStarted) event.preventDefault();
+  });
+
+  try {
+    const response = await fetch('/api/matching-options', { cache: 'no-store' });
+    if (!response.ok) throw new Error('Matching options request failed');
+    const payload = await response.json();
+    if (
+      !payload ||
+      !isStringList(payload.interests) ||
+      !isStringList(payload.moods) ||
+      !isStringList(payload.languages) ||
+      !payload.moods.includes('any') ||
+      !payload.languages.includes('any')
+    ) {
+      throw new Error('Matching options response was invalid');
+    }
+
+    matchingOptions = payload;
+    currentPreferences = loadSavedPreferences();
+    if (!browserStorageAvailable) {
+      storageNote.textContent = 'Browser storage is unavailable; preferences will last only for this page.';
+      storageNote.hidden = false;
+    }
+
+    interestButtons = matchingOptions.interests.map((interest) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'interest-chip';
+      button.dataset.interest = interest;
+      button.textContent = interest;
+      button.setAttribute('aria-pressed', 'false');
+      button.addEventListener('click', () => {
+        const selected = button.getAttribute('aria-pressed') === 'true';
+        if (!selected && draftPreferences.interests.length >= MAX_INTERESTS) {
+          error.textContent = 'Choose up to five interests.';
+          error.hidden = false;
+          return;
+        }
+        error.hidden = true;
+        button.setAttribute('aria-pressed', String(!selected));
+        updateDraftInterests();
+      });
+      interestOptions.appendChild(button);
+      return button;
+    });
+
+    for (const [select, values, labels] of [
+      [moodSelect, matchingOptions.moods, MOOD_LABELS],
+      [languageSelect, matchingOptions.languages, LANGUAGE_LABELS],
+    ]) {
+      for (const value of values) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = labels[value] || value;
+        select.appendChild(option);
+      }
+    }
+    moodSelect.disabled = false;
+    languageSelect.disabled = false;
+
+    moodSelect.addEventListener('change', () => {
+      draftPreferences.mood = moodSelect.value;
+    });
+    languageSelect.addEventListener('change', () => {
+      draftPreferences.language = languageSelect.value;
+    });
+    showPreferences();
+    submit.disabled = false;
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const preferences = normalizePreferences({
+        ...draftPreferences,
+        mood: moodSelect.value,
+        language: languageSelect.value,
+      });
+      currentPreferences = preferences;
+
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
+        browserStorageAvailable = true;
+        storageNote.hidden = true;
+      } catch {
+        browserStorageAvailable = false;
+        storageNote.textContent = 'Browser storage is unavailable; preferences will last only for this page.';
+        storageNote.hidden = false;
+      }
+
+      preferencesDialog.close();
+      if (!state.hasStarted) {
+        preferencesButton.hidden = false;
+        onStart();
+      } else {
+        onSave(preferences);
+      }
+    });
+  } catch {
+    error.textContent = 'Could not load matching choices. Refresh the page and try again.';
+    error.hidden = false;
+    preferencesDialog.showModal();
+  }
+}

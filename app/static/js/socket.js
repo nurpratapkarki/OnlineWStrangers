@@ -1,5 +1,12 @@
-import { exitBtn, input, nextBtn } from './dom.js';
 import {
+  exitBtn,
+  input,
+  nextBtn,
+  reportDialog,
+  reportSubmitBtn,
+} from './dom.js';
+import {
+  addMatchSummary,
   addNotice,
   addWaitingCard,
   bumpUnread,
@@ -12,6 +19,7 @@ import {
 } from './log.js';
 import { addMessage } from './messages.js';
 import { getReactions, REACTION_EMOJI, renderReactions } from './reactions.js';
+import { getPreferences } from './preferences.js';
 import { pullStats } from './stats.js';
 import { state } from './state.js';
 
@@ -53,6 +61,7 @@ function handleSystem(f) {
       setPaired(true);
       setStatus('Chatting with a stranger', 'connected');
       addNotice(f.text || 'You are now connected.');
+      addMatchSummary(f.shared_interests, f.match_quality);
       break;
 
     case 'partner_left':
@@ -70,6 +79,17 @@ function handleSystem(f) {
     case 'moderation_warning':
       if (!f.delivered) markFailed(f.id);
       addNotice(f.text || 'Please keep the chat respectful.');
+      break;
+
+    case 'report_received':
+      reportDialog.close();
+      reportSubmitBtn.disabled = false;
+      addNotice(f.text || 'Thanks. We received your report.');
+      break;
+
+    case 'report_error':
+      reportSubmitBtn.disabled = false;
+      addNotice(f.text || 'That report could not be submitted.');
       break;
 
     case 'restricted':
@@ -185,6 +205,7 @@ export function connect() {
 
   sock.onopen = () => {
     if (sock !== state.ws) return;
+    sock.send(JSON.stringify({ type: 'prefs', ...getPreferences() }));
     nextBtn.disabled = false;
     exitBtn.disabled = false;
   };
