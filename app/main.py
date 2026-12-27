@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.events import EventSchedule
 from app.matching import (
     DEFAULT_PREFERENCES,
     INTERESTS,
@@ -109,7 +110,11 @@ async def _receive_initial_preferences(
     except (ValueError, TypeError):
         return DEFAULT_PREFERENCES, raw, None
     if isinstance(frame, dict) and frame.get("type") == "prefs":
-        return preferences_from_frame(frame), None, None
+        return (
+            preferences_from_frame(frame, valid_event_ids=event_schedule.event_ids()),
+            None,
+            None,
+        )
     return DEFAULT_PREFERENCES, raw, None
 
 
@@ -169,6 +174,7 @@ async def security_headers(request: Request, call_next):
 
 matching_config = MatchingConfig.from_environment(os.environ)
 matchmaker = Matchmaker(matching_config=matching_config)
+event_schedule = EventSchedule.from_environment(os.environ)
 moderation_config = ModerationConfig.from_environment(os.environ)
 moderation_store = ModerationStore(
     os.environ.get("ONLINEWSTRANGERS_MODERATION_DB", "onlinewstrangers.sqlite3"),
@@ -229,6 +235,14 @@ async def matching_options() -> JSONResponse:
             "moods": MOODS,
             "languages": LANGUAGES,
         },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/events")
+async def events() -> JSONResponse:
+    return JSONResponse(
+        event_schedule.list_events(matchmaker.event_counts()),
         headers={"Cache-Control": "no-store"},
     )
 
@@ -564,7 +578,10 @@ async def handle_frame(
         )
 
     elif kind == "prefs":
-        await matchmaker.set_preferences(ws, preferences_from_frame(frame))
+        await matchmaker.set_preferences(
+            ws,
+            preferences_from_frame(frame, valid_event_ids=event_schedule.event_ids()),
+        )
 
     elif kind == "msg":
         text = frame.get("text", "")

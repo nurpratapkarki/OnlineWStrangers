@@ -647,3 +647,40 @@ def test_activity_static_assets_are_served(client):
     assert 'id="activities-dialog"' in chat_html.text
     assert client.get("/css/activities.css").status_code == 200
     assert client.get("/js/activities.js").status_code == 200
+
+
+def test_events_api_tracks_live_waiting_and_chatting_counts_and_pairs_event_users(client, stack):
+    landing = client.get("/")
+    assert landing.status_code == 200
+    assert "/js/landing.js" in landing.text
+    assert 'id="events-grid"' in landing.text
+    assert client.get("/js/landing.js").status_code == 200
+
+    a = stack.enter_context(client.websocket_connect("/ws"))
+    a.send_json({"type": "prefs", "interests": ["cricket"], "event_id": "cricket-night"})
+    assert a.receive_json()["event"] == "waiting"
+
+    events_waiting = client.get("/api/events")
+    assert events_waiting.status_code == 200
+    assert events_waiting.headers["cache-control"] == "no-store"
+    all_events = events_waiting.json()["live"] + events_waiting.json()["upcoming"]
+    cricket = next(item for item in all_events if item["id"] == "cricket-night")
+    assert cricket["waiting"] == 1
+    assert cricket["chatting"] == 0
+    assert cricket["active"] == 1
+
+    b = stack.enter_context(client.websocket_connect("/ws"))
+    b.send_json({"type": "prefs", "interests": ["cricket"], "event_id": "cricket-night"})
+    b_connected = b.receive_json()
+    a_connected = a.receive_json()
+    assert b_connected["event_id"] == a_connected["event_id"] == "cricket-night"
+
+    events_chatting = client.get("/api/events").json()
+    cricket_after = next(
+        item
+        for item in events_chatting["live"] + events_chatting["upcoming"]
+        if item["id"] == "cricket-night"
+    )
+    assert cricket_after["waiting"] == 0
+    assert cricket_after["chatting"] == 2
+    assert cricket_after["active"] == 2

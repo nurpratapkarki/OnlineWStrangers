@@ -6,6 +6,7 @@ from app.matching import (
     MatchingEngine,
     MatchingPreferences,
     preferences_from_frame,
+    resolve_active_event,
     resolve_active_mode,
     score_preferences,
 )
@@ -116,11 +117,16 @@ def test_resolve_active_mode_requires_matching_specific_mood():
 
 
 def test_matching_config_from_environment_and_validation():
-    assert MatchingConfig.from_environment({}).allow_best_match_scan is False
+    assert MatchingConfig.from_environment({}).allow_best_match_scan is True
     assert (
-        MatchingConfig.from_environment({"ONLINEWSTRANGERS_BEST_MATCH_SCAN": "1"})
+        MatchingConfig.from_environment({"ONLINEWSTRANGERS_BEST_MATCH_SCAN": "0"})
         .allow_best_match_scan
-        is True
+        is False
+    )
+    assert (
+        MatchingConfig.from_environment({"ONLINEWSTRANGERS_BEST_MATCH_SCAN": "false"})
+        .allow_best_match_scan
+        is False
     )
     assert (
         MatchingConfig.from_environment({"ONLINEWSTRANGERS_BEST_MATCH_SCAN": "true"})
@@ -131,3 +137,26 @@ def test_matching_config_from_environment_and_validation():
         MatchingConfig(reported_pair_ttl_seconds=-1)
     with pytest.raises(ValueError):
         MatchingConfig(reported_network_pair_ttl_seconds=-1)
+
+
+def test_event_id_validation_scoring_and_resolution():
+    valid = preferences_from_frame(
+        {"type": "prefs", "interests": ["cricket"], "event_id": "cricket-night"},
+        valid_event_ids={"cricket-night"},
+    )
+    assert valid.event_id == "cricket-night"
+
+    unknown = preferences_from_frame(
+        {"type": "prefs", "interests": ["cricket"], "event_id": "made-up"},
+        valid_event_ids={"cricket-night"},
+    )
+    assert unknown.event_id is None
+    assert unknown.interests == ("cricket",)
+
+    a = MatchingPreferences(event_id="cricket-night")
+    b = MatchingPreferences(event_id="cricket-night")
+    c = MatchingPreferences(event_id="game-night")
+    assert score_preferences(a, b) == 25
+    assert score_preferences(a, c) == 0
+    assert resolve_active_event(a, b) == "cricket-night"
+    assert resolve_active_event(a, c) is None

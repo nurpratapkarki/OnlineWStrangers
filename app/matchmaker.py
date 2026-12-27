@@ -25,6 +25,7 @@ from app.matching import (
     MatchingConfig,
     MatchingEngine,
     MatchingPreferences,
+    resolve_active_event,
     resolve_active_mode,
 )
 
@@ -80,6 +81,7 @@ class RoomSession:
     active_mode: str
     shared_interests: tuple[str, ...]
     match_quality: str
+    event_id: str | None = None
     message_ids: set[str] = field(default_factory=set)
     messages: deque[tuple[Any, str]] = field(default_factory=lambda: deque(maxlen=20))
     message_count: int = 0
@@ -269,10 +271,10 @@ class Matchmaker:
         self.partners[ws] = partner
         self.partners[partner] = ws
         conversation_id = uuid.uuid4().hex
-        active_mode = resolve_active_mode(
-            self.preferences.get(ws, DEFAULT_PREFERENCES),
-            self.preferences.get(partner, DEFAULT_PREFERENCES),
-        )
+        prefs_a = self.preferences.get(ws, DEFAULT_PREFERENCES)
+        prefs_b = self.preferences.get(partner, DEFAULT_PREFERENCES)
+        active_mode = resolve_active_mode(prefs_a, prefs_b)
+        active_event = resolve_active_event(prefs_a, prefs_b)
         room = RoomSession(
             conversation_id=conversation_id,
             ws_a=ws,
@@ -281,17 +283,20 @@ class Matchmaker:
             active_mode=active_mode,
             shared_interests=decision.shared_interests,
             match_quality=decision.quality,
+            event_id=active_event,
         )
         self.rooms[conversation_id] = room
         self._room_by_ws[ws] = room
         self._room_by_ws[partner] = room
 
-        connected = {
+        connected: dict[str, Any] = {
             **_system("connected", "You are now chatting with a stranger."),
             "shared_interests": list(decision.shared_interests),
             "match_quality": decision.quality,
             "active_mode": active_mode,
         }
+        if active_event is not None:
+            connected["event_id"] = active_event
         await self._send(ws, connected)
         await self._send(partner, connected)
         if not decision.shared_interests:
@@ -640,6 +645,28 @@ class Matchmaker:
         self._prune(now)
         self._recent.append(now)
         self.messages_total += 1
+
+    def event_counts(self) -> dict[str, dict[str, int]]:
+        """Return live waiting and chatting counts grouped by event_id."""
+        waiting_counts: Counter[str] = Counter()
+        chatting_counts: Counter[str] = Counter()
+        for ws in self.waiting:
+            event_id = self.preferences.get(ws, DEFAULT_PREFERENCES).event_id
+            if event_id:
+                waiting_counts[event_id] += 1
+        for ws in self.partners:
+            event_id = self.preferences.get(ws, DEFAULT_PREFERENCES).event_id
+            if event_id:
+                chatting_counts[event_id] += 1
+        all_ids = set(waiting_counts) | set(chatting_counts)
+        return {
+            event_id: {
+                "waiting": waiting_counts[event_id],
+                "chatting": chatting_counts[event_id],
+                "active": waiting_counts[event_id] + chatting_counts[event_id],
+            }
+            for event_id in all_ids
+        }
 
     def stats(self) -> dict[str, int | dict[str, int]]:
         """Return aggregate live counts without connection or identity data."""

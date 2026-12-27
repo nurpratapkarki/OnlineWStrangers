@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/css/chat.css">
 <link rel="stylesheet" href="/css/messages.css">
 <link rel="stylesheet" href="/css/responsive.css">
+<script type="module" src="/js/landing.js"></script>
 </head>
 <body class="landing-body">
   <div class="landing-shell">
@@ -34,6 +35,7 @@
         </div>
       </a>
       <nav aria-label="Primary">
+        <a href="#event-nights" class="nav-link">Event Nights</a>
         <a href="#how-it-works" class="nav-link">How it works</a>
         <a href="/chat" class="btn solid nav-cta">Start Chat</a>
       </nav>
@@ -79,6 +81,17 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <section id="event-nights" class="events-section" aria-labelledby="events-title">
+        <div class="section-head events-head">
+          <div>
+            <p class="eyebrow">Scheduled Bursts</p>
+            <h2 id="events-title">Themed event nights — skip the empty queue.</h2>
+          </div>
+          <p id="events-status" class="events-status" aria-live="polite">Loading schedule…</p>
+        </div>
+        <div id="events-grid" class="events-grid"></div>
       </section>
 
       <section id="how-it-works" class="features" aria-labelledby="features-title">

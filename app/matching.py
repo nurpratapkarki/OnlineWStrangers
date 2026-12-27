@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -37,6 +38,7 @@ LANGUAGES = ("any", "nepali", "english")
 _INTEREST_SET = frozenset(INTERESTS)
 _MOOD_SET = frozenset(MOODS)
 _LANGUAGE_SET = frozenset(LANGUAGES)
+_EVENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
 MatchQuality = Literal["great", "good", "random"]
 RelaxationStage = Literal["strict", "relaxed", "fallback"]
@@ -47,6 +49,7 @@ class MatchingPreferences:
     interests: tuple[str, ...] = ()
     mood: str = "any"
     language: str = "any"
+    event_id: str | None = None
 
 
 DEFAULT_PREFERENCES = MatchingPreferences()
@@ -84,7 +87,9 @@ class MatchingConfig:
     @classmethod
     def from_environment(cls, env: Mapping[str, str]) -> MatchingConfig:
         raw_scan = env.get("ONLINEWSTRANGERS_BEST_MATCH_SCAN", "").strip().lower()
-        return cls(allow_best_match_scan=raw_scan in {"1", "true", "yes", "on"})
+        if not raw_scan:
+            return cls(allow_best_match_scan=True)
+        return cls(allow_best_match_scan=raw_scan not in {"0", "false", "no", "off"})
 
 
 DEFAULT_MATCHING_CONFIG = MatchingConfig()
@@ -99,7 +104,11 @@ class MatchDecision:
     language_conflict: bool
 
 
-def preferences_from_frame(frame: object) -> MatchingPreferences:
+def preferences_from_frame(
+    frame: object,
+    *,
+    valid_event_ids: Collection[str] | None = None,
+) -> MatchingPreferences:
     """Validate a prefs frame; malformed frames use neutral defaults."""
 
     if not isinstance(frame, Mapping) or frame.get("type") != "prefs":
@@ -127,7 +136,16 @@ def preferences_from_frame(frame: object) -> MatchingPreferences:
             if len(accepted) == 5:
                 break
 
-    return MatchingPreferences(tuple(accepted), mood, language)
+    raw_event = frame.get("event_id")
+    event_id: str | None = None
+    if isinstance(raw_event, str):
+        candidate = raw_event.strip().lower()
+        if _EVENT_ID_RE.fullmatch(candidate) and (
+            valid_event_ids is None or candidate in valid_event_ids
+        ):
+            event_id = candidate
+
+    return MatchingPreferences(tuple(accepted), mood, language, event_id=event_id)
 
 
 def shared_interests(
@@ -151,6 +169,8 @@ def score_preferences(
         score += 15
     if preferences_a.language != "any" and preferences_a.language == preferences_b.language:
         score += 20
+    if preferences_a.event_id is not None and preferences_a.event_id == preferences_b.event_id:
+        score += 25
     return score
 
 
@@ -181,6 +201,16 @@ def resolve_active_mode(
     if preferences_a.mood != "any" and preferences_a.mood == preferences_b.mood:
         return preferences_a.mood
     return "any"
+
+
+def resolve_active_event(
+    preferences_a: MatchingPreferences,
+    preferences_b: MatchingPreferences,
+) -> str | None:
+    """Return the shared event_id when both participants joined the same event."""
+    if preferences_a.event_id is not None and preferences_a.event_id == preferences_b.event_id:
+        return preferences_a.event_id
+    return None
 
 
 class MatchingEngine:

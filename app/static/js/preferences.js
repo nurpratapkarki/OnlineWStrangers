@@ -2,7 +2,7 @@ import { preferencesButton, preferencesDialog } from './dom.js';
 import { state } from './state.js';
 
 const STORAGE_KEY = 'match_preferences';
-const DEFAULT_PREFERENCES = { interests: [], mood: 'any', language: 'any' };
+const DEFAULT_PREFERENCES = { interests: [], mood: 'any', language: 'any', event_id: null };
 const MAX_INTERESTS = 5;
 
 const MOOD_LABELS = {
@@ -51,13 +51,16 @@ function normalizePreferences(value) {
     interests,
     mood: matchingOptions.moods.includes(value.mood) ? value.mood : 'any',
     language: matchingOptions.languages.includes(value.language) ? value.language : 'any',
+    event_id: typeof value.event_id === 'string' && value.event_id ? value.event_id : null,
   };
 }
 
 function loadSavedPreferences() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? normalizePreferences(JSON.parse(saved)) : { ...DEFAULT_PREFERENCES };
+    return saved
+      ? { ...normalizePreferences(JSON.parse(saved)), event_id: null }
+      : { ...DEFAULT_PREFERENCES };
   } catch {
     browserStorageAvailable = false;
     return { ...DEFAULT_PREFERENCES };
@@ -65,11 +68,32 @@ function loadSavedPreferences() {
 }
 
 export function getPreferences() {
-  return {
+  const payload = {
     interests: [...currentPreferences.interests],
     mood: currentPreferences.mood,
     language: currentPreferences.language,
   };
+  if (currentPreferences.event_id) {
+    payload.event_id = currentPreferences.event_id;
+  }
+  return payload;
+}
+
+async function resolveRequestedEvent() {
+  const eventId = new URLSearchParams(window.location.search).get('event');
+  if (!eventId) return null;
+  try {
+    const response = await fetch('/api/events', { cache: 'no-store' });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    const all = [
+      ...(Array.isArray(payload.live) ? payload.live : []),
+      ...(Array.isArray(payload.upcoming) ? payload.upcoming : []),
+    ];
+    return all.find((item) => item && item.id === eventId) || null;
+  } catch {
+    return null;
+  }
 }
 
 export async function initPreferences({ onStart, onSave }) {
@@ -185,20 +209,37 @@ export async function initPreferences({ onStart, onSave }) {
     languageSelect.addEventListener('change', () => {
       draftPreferences.language = languageSelect.value;
     });
-    showPreferences();
+
+    const requestedEvent = await resolveRequestedEvent();
     submit.disabled = false;
+    if (requestedEvent) {
+      currentPreferences = {
+        ...normalizePreferences(requestedEvent.preset),
+        event_id: requestedEvent.id,
+      };
+      storageNote.textContent = `Event Night: ${requestedEvent.title} — matching with event attendees first.`;
+      storageNote.hidden = false;
+      preferencesButton.hidden = false;
+      onStart();
+    } else {
+      showPreferences();
+    }
 
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      const preferences = normalizePreferences({
-        ...draftPreferences,
-        mood: moodSelect.value,
-        language: languageSelect.value,
-      });
+      const preferences = {
+        ...normalizePreferences({
+          ...draftPreferences,
+          mood: moodSelect.value,
+          language: languageSelect.value,
+        }),
+        event_id: null,
+      };
       currentPreferences = preferences;
 
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
+        const { interests, mood, language } = preferences;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ interests, mood, language }));
         browserStorageAvailable = true;
         storageNote.hidden = true;
       } catch {
@@ -212,7 +253,7 @@ export async function initPreferences({ onStart, onSave }) {
         preferencesButton.hidden = false;
         onStart();
       } else {
-        onSave(preferences);
+        onSave(getPreferences());
       }
     });
   } catch {
