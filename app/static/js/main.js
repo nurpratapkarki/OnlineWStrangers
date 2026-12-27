@@ -135,5 +135,6 @@ window.addEventListener('pagehide', () => {
   clearInterval(statsTimer);
   clearTimeout(state.hideTimer);
   clearTimeout(state.confirmTimer);
+  clearTimeout(state.heartbeatTimer);
   cancelViewportFrame();
 });

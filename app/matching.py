@@ -56,10 +56,13 @@ class MatchingConfig:
     strict_window_seconds: float = 4.0
     relaxed_window_seconds: float = 10.0
     recent_partner_seconds: float = 5 * 60
+    reported_pair_ttl_seconds: float = 24 * 60 * 60
+    reported_network_pair_ttl_seconds: float = 2 * 60 * 60
     next_window_seconds: float = 30.0
     next_cooldown_seconds: float = 10.0
     strict_minimum_score: int = 20
     relaxed_minimum_score: int = 1
+    allow_best_match_scan: bool = False
 
     def __post_init__(self) -> None:
         if self.strict_window_seconds < 0:
@@ -68,12 +71,19 @@ class MatchingConfig:
             raise ValueError("relaxed_window_seconds must exceed strict_window_seconds")
         if (
             self.recent_partner_seconds < 0
+            or self.reported_pair_ttl_seconds < 0
+            or self.reported_network_pair_ttl_seconds < 0
             or self.next_window_seconds <= 0
             or self.next_cooldown_seconds < 0
         ):
             raise ValueError("matching and queue timing settings must be valid")
         if self.strict_minimum_score < 0 or self.relaxed_minimum_score < 0:
             raise ValueError("match score thresholds cannot be negative")
+
+    @classmethod
+    def from_environment(cls, env: Mapping[str, str]) -> MatchingConfig:
+        raw_scan = env.get("ONLINEWSTRANGERS_BEST_MATCH_SCAN", "").strip().lower()
+        return cls(allow_best_match_scan=raw_scan in {"1", "true", "yes", "on"})
 
 
 DEFAULT_MATCHING_CONFIG = MatchingConfig()
@@ -160,6 +170,16 @@ def match_quality(score: int) -> MatchQuality:
     if score > 0:
         return "good"
     return "random"
+
+
+def resolve_active_mode(
+    preferences_a: MatchingPreferences,
+    preferences_b: MatchingPreferences,
+) -> str:
+    """Return a shared specific mood when both participants chose it."""
+    if preferences_a.mood != "any" and preferences_a.mood == preferences_b.mood:
+        return preferences_a.mood
+    return "any"
 
 
 class MatchingEngine:

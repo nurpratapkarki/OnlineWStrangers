@@ -476,3 +476,96 @@ def test_moderation_engine_is_cached_per_store(client, monkeypatch, tmp_path):
     assert main._moderation_engine() is not first
     assert main._moderation_engine().store is replacement
     replacement.close()
+
+
+def test_ws_heartbeat_pings_idle_socket_and_pong_skips_ban_lookup(client, stack, monkeypatch):
+    monkeypatch.setattr(main, "WS_HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(main, "WS_HEARTBEAT_TIMEOUT_SECONDS", 0.5)
+
+    a, b = pair(client, stack)
+    ban_checks = 0
+    engine = main._moderation_engine()
+    original_check_ban = engine.check_ban
+
+    def counting_check_ban(*args, **kwargs):
+        nonlocal ban_checks
+        ban_checks += 1
+        return original_check_ban(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "check_ban", counting_check_ban)
+
+    ping = a.receive_json()
+    assert ping["type"] == "ping"
+    assert isinstance(ping["ts"], int)
+
+    a.send_json({"type": "pong", "ts": ping["ts"]})
+    # Client-initiated ping also gets a pong without querying check_ban.
+    a.send_json({"type": "ping", "ts": 12345})
+    assert a.receive_json() == {"type": "pong", "ts": 12345}
+    assert ban_checks == 0
+
+    # Chat remains fully usable afterward.
+    a.send_json({"type": "msg", "text": "still alive"})
+    received = b.receive_json()
+    while received.get("type") == "ping":
+        b.send_json({"type": "pong", "ts": received["ts"]})
+        received = b.receive_json()
+    assert received["text"] == "still alive"
+
+
+def test_ws_heartbeat_disconnects_unresponsive_socket_and_notifies_partner(
+    client, stack, monkeypatch
+):
+    monkeypatch.setattr(main, "WS_HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(main, "WS_HEARTBEAT_TIMEOUT_SECONDS", 0.05)
+
+    a, b = pair(client, stack)
+    # Socket a ignores ping and gets closed with 1001; b stays alive by ponging.
+    ping_a = a.receive_json()
+    assert ping_a["type"] == "ping"
+
+    saw_partner_left = False
+    for _ in range(5):
+        frame = b.receive_json()
+        if frame.get("type") == "ping":
+            b.send_json({"type": "pong", "ts": frame["ts"]})
+            continue
+        if frame.get("event") == "partner_left":
+            saw_partner_left = True
+            break
+    assert saw_partner_left
+
+    with pytest.raises(WebSocketDisconnect) as exc:
+        a.receive_json()
+    assert exc.value.code == 1001
+    assert client.get("/api/stats").json()["online"] == 1
+
+
+def test_reported_pair_does_not_rematch_after_reconnect(client, stack):
+    prefs = {"type": "prefs", "interests": ["cricket"], "mood": "casual", "language": "english"}
+    a1 = stack.enter_context(client.websocket_connect("/ws?device=victim-device-identifier-01"))
+    a1.send_json(prefs)
+    assert a1.receive_json()["event"] == "waiting"
+
+    b1 = stack.enter_context(client.websocket_connect("/ws?device=abuser-device-identifier-01"))
+    b1.send_json(prefs)
+    assert b1.receive_json()["event"] == "connected"
+    a1_connected = a1.receive_json()
+    assert a1_connected["event"] == "connected"
+    assert a1_connected["active_mode"] == "casual"
+
+    a1.send_json({"type": "report", "category": "harassment"})
+    assert a1.receive_json()["event"] == "report_received"
+
+    a1.send_json({"type": "exit"})
+    assert b1.receive_json()["event"] == "partner_left"
+    b1.send_json({"type": "exit"})
+
+    a2 = stack.enter_context(client.websocket_connect("/ws?device=victim-device-identifier-01"))
+    a2.send_json(prefs)
+    assert a2.receive_json()["event"] == "waiting"
+
+    b2 = stack.enter_context(client.websocket_connect("/ws?device=abuser-device-identifier-01"))
+    b2.send_json(prefs)
+    assert b2.receive_json()["event"] == "waiting"
+    assert client.get("/api/stats").json()["waiting"] == 2

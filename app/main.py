@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from app.matching import (
     INTERESTS,
     LANGUAGES,
     MOODS,
+    MatchingConfig,
     MatchingPreferences,
     preferences_from_frame,
 )
@@ -49,9 +51,14 @@ LEGAL_FILE = STATIC_DIR / "legal.html"
 STRIKE_RULES = ((5, 60.0),)
 # Report submissions tolerated per minute per connection.
 REPORT_RULES = ((3, 60.0),)
+# Client-initiated heartbeat pings tolerated per minute per connection.
+PING_RULES = ((12, 60.0),)
 PREFERENCE_FRAME_TIMEOUT_SECONDS = 1.0
+WS_HEARTBEAT_INTERVAL_SECONDS = 25.0
+WS_HEARTBEAT_TIMEOUT_SECONDS = 15.0
 
 CLOSE_NORMAL = 1000
+CLOSE_GOING_AWAY = 1001
 CLOSE_POLICY = 1008
 CLOSE_TRY_AGAIN_LATER = 1013
 
@@ -152,7 +159,8 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-matchmaker = Matchmaker()
+matching_config = MatchingConfig.from_environment(os.environ)
+matchmaker = Matchmaker(matching_config=matching_config)
 moderation_config = ModerationConfig.from_environment(os.environ)
 moderation_store = ModerationStore(
     os.environ.get("ONLINEWSTRANGERS_MODERATION_DB", "onlinewstrangers.sqlite3"),
@@ -228,6 +236,70 @@ class ConnLimits:
     def __init__(self) -> None:
         self.strikes = SlidingWindowLimiter(STRIKE_RULES)
         self.reports = SlidingWindowLimiter(REPORT_RULES)
+        self.pings = SlidingWindowLimiter(PING_RULES)
+
+
+async def _handle_heartbeat_frame(
+    ws: WebSocket,
+    raw: str,
+    limits: ConnLimits,
+) -> bool:
+    """Handle ping/pong frames before moderation checks to avoid DB overhead."""
+
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    kind = parsed.get("type")
+    if kind == "pong":
+        return True
+    if kind == "ping":
+        if limits.pings.check() > 0:
+            return True
+        ts = parsed.get("ts")
+        reply: dict[str, object] = {"type": "pong"}
+        if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+            reply["ts"] = ts
+        await ws.send_json(reply)
+        return True
+    return False
+
+
+async def _receive_text_with_heartbeat(
+    ws: WebSocket,
+    pending_receive: asyncio.Task[str] | None,
+) -> tuple[str | None, asyncio.Task[str] | None]:
+    """Wait for the next text frame, probing idle sockets with a JSON ping."""
+
+    receive_task = (
+        pending_receive if pending_receive is not None else asyncio.create_task(ws.receive_text())
+    )
+    try:
+        if WS_HEARTBEAT_INTERVAL_SECONDS <= 0:
+            return await receive_task, None
+
+        completed, _ = await asyncio.wait((receive_task,), timeout=WS_HEARTBEAT_INTERVAL_SECONDS)
+        if completed:
+            return receive_task.result(), None
+
+        try:
+            await ws.send_json({"type": "ping", "ts": int(time.time())})
+        except (RuntimeError, WebSocketDisconnect):
+            return None, receive_task
+
+        completed, _ = await asyncio.wait((receive_task,), timeout=WS_HEARTBEAT_TIMEOUT_SECONDS)
+        if completed:
+            return receive_task.result(), None
+
+        return None, receive_task
+    except BaseException:
+        if not receive_task.done():
+            receive_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, RuntimeError, WebSocketDisconnect):
+            await receive_task
+        raise
 
 
 def _restriction_text(retry_after: int) -> str:
@@ -738,11 +810,16 @@ async def ws_endpoint(ws: WebSocket) -> None:
             if pending_raw is not None:
                 raw = pending_raw
                 pending_raw = None
-            elif pending_receive is not None:
-                raw = await pending_receive
-                pending_receive = None
             else:
-                raw = await ws.receive_text()
+                task = pending_receive
+                pending_receive = None
+                raw, pending_receive = await _receive_text_with_heartbeat(ws, task)
+                if raw is None:
+                    close_code = CLOSE_GOING_AWAY
+                    break
+
+            if await _handle_heartbeat_frame(ws, raw, limits):
+                continue
 
             code = await handle_frame(
                 ws,

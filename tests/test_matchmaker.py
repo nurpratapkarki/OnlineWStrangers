@@ -401,3 +401,166 @@ def test_ineligible_connection_is_not_added_to_queue():
         assert not mm.is_waiting(denied)
 
     run(scenario())
+
+
+def test_room_session_tracks_messages_active_mode_and_cancels_timers_on_unpair():
+    async def scenario():
+        mm, a, b = Matchmaker(), FakeSocket(), FakeSocket()
+        prefs = MatchingPreferences(interests=("gaming",), mood="play_a_game", language="english")
+        await mm.connect(a, preferences=prefs, network_hash="net-a", device_hash="dev-a")
+        await mm.connect(b, preferences=prefs, network_hash="net-b", device_hash="dev-b")
+
+        room = mm.room_of(a)
+        assert room is not None
+        assert room is mm.room_of(b)
+        assert room.active_mode == "play_a_game"
+        assert a.sent[-1]["active_mode"] == "play_a_game"
+        assert b.sent[-1]["active_mode"] == "play_a_game"
+
+        cancelled = False
+
+        async def room_timer():
+            nonlocal cancelled
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+        timer_task = asyncio.create_task(room_timer())
+        room.timers.append(timer_task)
+        await asyncio.sleep(0)
+
+        assert await mm.relay(a, "ready?", message_id="m-1")
+        assert room.message_count == 1
+        assert room.messages_by_ws[a] == 1
+        assert mm.has_message(b, "m-1")
+
+        await mm.next_partner(a)
+        await asyncio.sleep(0)
+
+        assert cancelled is True
+        assert timer_task.cancelled()
+        assert mm.room_of(a) is None
+        assert mm.room_of(b) is None
+        assert room.conversation_id not in mm.rooms
+
+    run(scenario())
+
+
+def test_reported_pair_persists_across_reconnect_by_device_hash_until_ttl():
+    now = [100.0]
+
+    async def scenario():
+        config = MatchingConfig(
+            recent_partner_seconds=0,
+            reported_pair_ttl_seconds=60.0,
+        )
+        mm = Matchmaker(clock=lambda: now[0], matching_config=config)
+        prefs = MatchingPreferences(interests=("cricket",), mood="casual", language="english")
+        a1, b1 = FakeSocket(), FakeSocket()
+        await mm.connect(a1, preferences=prefs, network_hash="net-a", device_hash="dev-a")
+        await mm.connect(b1, preferences=prefs, network_hash="net-b", device_hash="dev-b")
+        assert mm.partner_of(a1) is b1
+
+        mm.mark_reported_pair(a1, b1)
+        await mm.disconnect(a1)
+        await mm.disconnect(b1)
+
+        # Both reconnect on fresh WebSockets with the same hashed device identities.
+        a2, b2 = FakeSocket(), FakeSocket()
+        await mm.connect(a2, preferences=prefs, network_hash="net-a2", device_hash="dev-a")
+        await mm.connect(b2, preferences=prefs, network_hash="net-b2", device_hash="dev-b")
+        assert mm.partner_of(a2) is None
+        assert mm.partner_of(b2) is None
+
+        # Once TTL expires, they can match again.
+        now[0] = 161.0
+        await mm.disconnect(a2)
+        await mm.disconnect(b2)
+        a3, b3 = FakeSocket(), FakeSocket()
+        await mm.connect(a3, preferences=prefs, network_hash="net-a3", device_hash="dev-a")
+        await mm.connect(b3, preferences=prefs, network_hash="net-b3", device_hash="dev-b")
+        assert mm.partner_of(a3) is b3
+
+    run(scenario())
+
+
+def test_reported_pair_falls_back_to_network_hash_when_device_hash_missing():
+    now = [10.0]
+
+    async def scenario():
+        config = MatchingConfig(
+            recent_partner_seconds=0,
+            reported_network_pair_ttl_seconds=30.0,
+        )
+        mm = Matchmaker(clock=lambda: now[0], matching_config=config)
+        prefs = MatchingPreferences(interests=("music",), mood="casual", language="english")
+        a1, b1 = FakeSocket(), FakeSocket()
+        await mm.connect(a1, preferences=prefs, network_hash="net-a", device_hash=None)
+        await mm.connect(b1, preferences=prefs, network_hash="net-b", device_hash=None)
+        mm.mark_reported_pair(a1, b1)
+        await mm.disconnect(a1)
+        await mm.disconnect(b1)
+
+        a2, b2 = FakeSocket(), FakeSocket()
+        await mm.connect(a2, preferences=prefs, network_hash="net-a", device_hash=None)
+        await mm.connect(b2, preferences=prefs, network_hash="net-b", device_hash=None)
+        assert mm.partner_of(a2) is None
+
+        now[0] = 45.0
+        await mm.disconnect(a2)
+        await mm.disconnect(b2)
+        a3, b3 = FakeSocket(), FakeSocket()
+        await mm.connect(a3, preferences=prefs, network_hash="net-a", device_hash=None)
+        await mm.connect(b3, preferences=prefs, network_hash="net-b", device_hash=None)
+        assert mm.partner_of(a3) is b3
+
+    run(scenario())
+
+
+def test_best_match_scan_skips_incompatible_head_and_respects_fallback_starvation():
+    now = [0.0]
+
+    async def scenario():
+        config = MatchingConfig(allow_best_match_scan=True)
+        mm = Matchmaker(clock=lambda: now[0], matching_config=config)
+        study, gamer1, gamer2 = FakeSocket(), FakeSocket(), FakeSocket()
+        await mm.connect(
+            study,
+            preferences=MatchingPreferences(mood="study_buddy", language="nepali"),
+            network_hash="net-1",
+        )
+        now[0] = 1.0
+        await mm.connect(
+            gamer1,
+            preferences=MatchingPreferences(mood="play_a_game", language="english"),
+            network_hash="net-2",
+        )
+        now[0] = 2.0
+        await mm.connect(
+            gamer2,
+            preferences=MatchingPreferences(mood="play_a_game", language="english"),
+            network_hash="net-3",
+        )
+
+        # gamer2 skips incompatible study waiter and pairs with gamer1 immediately.
+        assert mm.partner_of(gamer2) is gamer1
+        assert mm.is_waiting(study)
+
+        # Anti-starvation: once study enters fallback (>= 10s), they get priority over a younger
+        # high-score waiter.
+        now[0] = 11.0
+        gamer3, newcomer = FakeSocket(), FakeSocket()
+        await mm.connect(
+            gamer3,
+            preferences=MatchingPreferences(
+                interests=("gaming",), mood="play_a_game", language="english"
+            ),
+            network_hash="net-4",
+        )
+        # Wait: study is already in fallback at t=11, so gamer3 pairs with study right away!
+        assert mm.partner_of(gamer3) is study
+        await mm.disconnect(newcomer)
+
+    run(scenario())

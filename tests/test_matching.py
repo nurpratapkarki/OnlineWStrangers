@@ -1,8 +1,12 @@
+import pytest
+
 from app.matching import (
     DEFAULT_PREFERENCES,
+    MatchingConfig,
     MatchingEngine,
     MatchingPreferences,
     preferences_from_frame,
+    resolve_active_mode,
     score_preferences,
 )
 
@@ -98,3 +102,32 @@ def test_strict_window_requires_twenty_points_then_accepts_any_positive_score():
     assert decision is not None
     assert decision.score == 15
     assert decision.relaxation_stage == "relaxed"
+
+
+def test_resolve_active_mode_requires_matching_specific_mood():
+    play = MatchingPreferences(mood="play_a_game")
+    study = MatchingPreferences(mood="study_buddy")
+    any_mood = MatchingPreferences(mood="any")
+
+    assert resolve_active_mode(play, play) == "play_a_game"
+    assert resolve_active_mode(play, study) == "any"
+    assert resolve_active_mode(play, any_mood) == "any"
+    assert resolve_active_mode(any_mood, any_mood) == "any"
+
+
+def test_matching_config_from_environment_and_validation():
+    assert MatchingConfig.from_environment({}).allow_best_match_scan is False
+    assert (
+        MatchingConfig.from_environment({"ONLINEWSTRANGERS_BEST_MATCH_SCAN": "1"})
+        .allow_best_match_scan
+        is True
+    )
+    assert (
+        MatchingConfig.from_environment({"ONLINEWSTRANGERS_BEST_MATCH_SCAN": "true"})
+        .allow_best_match_scan
+        is True
+    )
+    with pytest.raises(ValueError):
+        MatchingConfig(reported_pair_ttl_seconds=-1)
+    with pytest.raises(ValueError):
+        MatchingConfig(reported_network_pair_ttl_seconds=-1)

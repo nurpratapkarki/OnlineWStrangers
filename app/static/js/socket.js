@@ -24,6 +24,23 @@ import { pullStats } from './stats.js';
 import { state } from './state.js';
 
 const BASE_TITLE = 'OnlineWStrangers';
+const HEARTBEAT_WATCHDOG_MS = 45000;
+const VISIBILITY_PROBE_TIMEOUT_MS = 10000;
+
+function clearHeartbeatWatchdog() {
+  clearTimeout(state.heartbeatTimer);
+  state.heartbeatTimer = null;
+}
+
+function resetHeartbeatWatchdog(sock, timeoutMs = HEARTBEAT_WATCHDOG_MS) {
+  clearHeartbeatWatchdog();
+  state.heartbeatTimer = setTimeout(() => {
+    if (sock !== state.ws) return;
+    if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) {
+      sock.close();
+    }
+  }, timeoutMs);
+}
 
 function getDeviceId() {
   let id = null;
@@ -111,6 +128,14 @@ export function send(obj) {
 }
 
 function handleFrame(f) {
+  if (f.type === 'ping') {
+    const reply = { type: 'pong' };
+    if (typeof f.ts === 'number') reply.ts = f.ts;
+    send(reply);
+    return;
+  }
+  if (f.type === 'pong') return;
+
   if (f.type === 'msg') {
     hideTyping();
     addMessage(
@@ -141,6 +166,7 @@ function handleFrame(f) {
 }
 
 function onClosed(code) {
+  clearHeartbeatWatchdog();
   const kicked = code === 1008;
   const restricted = Boolean(state.restrictionMessage);
 
@@ -205,6 +231,7 @@ export function connect() {
 
   sock.onopen = () => {
     if (sock !== state.ws) return;
+    resetHeartbeatWatchdog(sock);
     sock.send(JSON.stringify({ type: 'prefs', ...getPreferences() }));
     nextBtn.disabled = false;
     exitBtn.disabled = false;
@@ -212,6 +239,7 @@ export function connect() {
 
   sock.onmessage = (e) => {
     if (sock !== state.ws) return;
+    resetHeartbeatWatchdog(sock);
 
     let f;
     try {
@@ -244,5 +272,9 @@ export function onVisibilityChange() {
     state.unread = 0;
     document.title = BASE_TITLE;
     pullStats();
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      send({ type: 'ping', ts: Date.now() });
+      resetHeartbeatWatchdog(state.ws, VISIBILITY_PROBE_TIMEOUT_MS);
+    }
   }
 }

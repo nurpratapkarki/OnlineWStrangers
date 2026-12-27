@@ -8,6 +8,7 @@ export const state = {
   typingEl: null,
   hideTimer: null,
   confirmTimer: null,
+  heartbeatTimer: null,
   msgId: 0,
   unread: 0,
   messageNodes: new Map(),

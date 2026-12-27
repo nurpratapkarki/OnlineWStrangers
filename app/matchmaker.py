@@ -13,6 +13,7 @@ import time
 import uuid
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.matching import (
@@ -23,6 +24,7 @@ from app.matching import (
     MatchingConfig,
     MatchingEngine,
     MatchingPreferences,
+    resolve_active_mode,
 )
 
 
@@ -63,6 +65,42 @@ ICEBREAKERS = (
 )
 
 
+ReportedPairKey = frozenset[tuple[str, str]]
+
+
+@dataclass(slots=True)
+class RoomSession:
+    """Active 1:1 conversation state owned by the Matchmaker."""
+
+    conversation_id: str
+    ws_a: Any
+    ws_b: Any
+    started_at: float
+    active_mode: str
+    shared_interests: tuple[str, ...]
+    match_quality: str
+    message_ids: set[str] = field(default_factory=set)
+    messages: deque[tuple[Any, str]] = field(default_factory=lambda: deque(maxlen=20))
+    message_count: int = 0
+    messages_by_ws: dict[Any, int] = field(default_factory=dict)
+    timers: list[asyncio.Task[None]] = field(default_factory=list)
+    had_moderation_warning: set[Any] = field(default_factory=set)
+
+    def partner_of(self, ws: Any) -> Any | None:
+        if ws is self.ws_a:
+            return self.ws_b
+        if ws is self.ws_b:
+            return self.ws_a
+        return None
+
+    def cancel_timers(self) -> None:
+        current = asyncio.current_task()
+        for task in self.timers:
+            if not task.done() and task is not current:
+                task.cancel()
+        self.timers.clear()
+
+
 class Matchmaker:
     REACTIONS = frozenset({"❤️", "😂", "👍", "😮", "😢"})
     NEXT_LIMIT = 6
@@ -76,17 +114,16 @@ class Matchmaker:
         self.waiting: deque[Any] = deque()
         self.sockets: set[Any] = set()
         self.partners: dict[Any, Any] = {}
+        self.rooms: dict[str, RoomSession] = {}
+        self._room_by_ws: dict[Any, RoomSession] = {}
         self.preferences: dict[Any, MatchingPreferences] = {}
         self.identities: dict[Any, tuple[str | None, str | None]] = {}
         self._queued_at: dict[Any, float] = {}
         self._queue_tasks: dict[Any, asyncio.Task[None]] = {}
         self._recent_partners: dict[Any, dict[Any, float]] = {}
-        self._reported_pairs: set[frozenset[Any]] = set()
+        self._reported_pairs: dict[ReportedPairKey, float] = {}
         self._next_events: dict[Any, deque[float]] = {}
         self._next_cooldown_until: dict[Any, float] = {}
-        self._message_ids: dict[Any, set[str]] = {}
-        self._conversation_ids: dict[Any, str] = {}
-        self._conversation_messages: dict[str, deque[tuple[Any, str]]] = {}
         self._clock = clock
         self._matching_engine = MatchingEngine(matching_config, clock)
         self._matching_config = matching_config
@@ -96,8 +133,15 @@ class Matchmaker:
 
     # ---- small helpers -------------------------------------------------
 
+    @property
+    def _conversation_messages(self) -> dict[str, deque[tuple[Any, str]]]:
+        return {cid: room.messages for cid, room in self.rooms.items()}
+
     def partner_of(self, ws: Any) -> Any | None:
         return self.partners.get(ws)
+
+    def room_of(self, ws: Any) -> RoomSession | None:
+        return self._room_by_ws.get(ws)
 
     def set_eligibility_check(self, check: Callable[[Any], Awaitable[bool]]) -> None:
         self._eligibility_check = check
@@ -123,12 +167,12 @@ class Matchmaker:
         if partner is not None:
             self.partners.pop(partner, None)
             self._remember_recent_pair(ws, partner)
-            self._message_ids.pop(ws, None)
-            self._message_ids.pop(partner, None)
-            conversation_id = self._conversation_ids.pop(ws, None)
-            self._conversation_ids.pop(partner, None)
-            if conversation_id is not None:
-                self._conversation_messages.pop(conversation_id, None)
+            room = self._room_by_ws.pop(ws, None)
+            partner_room = self._room_by_ws.pop(partner, None)
+            active_room = room or partner_room
+            if active_room is not None:
+                active_room.cancel_timers()
+                self.rooms.pop(active_room.conversation_id, None)
         return partner
 
     def _drop_from_queue(self, ws: Any) -> None:
@@ -154,13 +198,47 @@ class Matchmaker:
             if not partners:
                 self._recent_partners.pop(ws, None)
 
+    def _prune_reported_pairs(self, now: float) -> None:
+        for pair, expires_at in tuple(self._reported_pairs.items()):
+            if expires_at <= now:
+                self._reported_pairs.pop(pair, None)
+
+    def _reported_pair_key_and_ttl(self, ws_a: Any, ws_b: Any) -> tuple[ReportedPairKey, float]:
+        net_a, dev_a = self.identities.get(ws_a, (None, None))
+        net_b, dev_b = self.identities.get(ws_b, (None, None))
+        if dev_a is not None and dev_b is not None:
+            return (
+                frozenset((("device", dev_a), ("device", dev_b))),
+                self._matching_config.reported_pair_ttl_seconds,
+            )
+        if net_a is not None and net_b is not None:
+            return (
+                frozenset((("network", net_a), ("network", net_b))),
+                self._matching_config.reported_network_pair_ttl_seconds,
+            )
+        return (
+            frozenset((("ws", str(id(ws_a))), ("ws", str(id(ws_b))))),
+            self._matching_config.reported_pair_ttl_seconds,
+        )
+
+    def _is_reported_pair(self, ws: Any, candidate: Any, now: float) -> bool:
+        net_a, dev_a = self.identities.get(ws, (None, None))
+        net_b, dev_b = self.identities.get(candidate, (None, None))
+        keys: list[ReportedPairKey] = []
+        if dev_a is not None and dev_b is not None:
+            keys.append(frozenset((("device", dev_a), ("device", dev_b))))
+        if (dev_a is None or dev_b is None) and net_a is not None and net_b is not None:
+            keys.append(frozenset((("network", net_a), ("network", net_b))))
+        keys.append(frozenset((("ws", str(id(ws))), ("ws", str(id(candidate))))))
+        return any(self._reported_pairs.get(key, 0.0) > now for key in keys)
+
     def _pair_is_blocked(self, ws: Any, candidate: Any, now: float) -> bool:
         identity = self.identities.get(ws, (None, None))
         candidate_identity = self.identities.get(candidate, (None, None))
         same_network = identity[0] is not None and identity[0] == candidate_identity[0]
         same_device = identity[1] is not None and identity[1] == candidate_identity[1]
         recent_partner = self._recent_partners.get(ws, {}).get(candidate, 0.0) > now
-        reported_each_other = frozenset((ws, candidate)) in self._reported_pairs
+        reported_each_other = self._is_reported_pair(ws, candidate, now)
         return same_network or same_device or recent_partner or reported_each_other
 
     async def _connect_pair(self, ws: Any, partner: Any, decision: MatchDecision) -> None:
@@ -168,17 +246,29 @@ class Matchmaker:
         self._drop_from_queue(partner)
         self.partners[ws] = partner
         self.partners[partner] = ws
-        self._message_ids[ws] = set()
-        self._message_ids[partner] = set()
         conversation_id = uuid.uuid4().hex
-        self._conversation_ids[ws] = conversation_id
-        self._conversation_ids[partner] = conversation_id
-        self._conversation_messages[conversation_id] = deque(maxlen=20)
+        active_mode = resolve_active_mode(
+            self.preferences.get(ws, DEFAULT_PREFERENCES),
+            self.preferences.get(partner, DEFAULT_PREFERENCES),
+        )
+        room = RoomSession(
+            conversation_id=conversation_id,
+            ws_a=ws,
+            ws_b=partner,
+            started_at=self._clock(),
+            active_mode=active_mode,
+            shared_interests=decision.shared_interests,
+            match_quality=decision.quality,
+        )
+        self.rooms[conversation_id] = room
+        self._room_by_ws[ws] = room
+        self._room_by_ws[partner] = room
 
         connected = {
             **_system("connected", "You are now chatting with a stranger."),
             "shared_interests": list(decision.shared_interests),
             "match_quality": decision.quality,
+            "active_mode": active_mode,
         }
         await self._send(ws, connected)
         await self._send(partner, connected)
@@ -190,6 +280,7 @@ class Matchmaker:
     async def _try_pair_waiting_socket(self, ws: Any) -> bool:
         now = self._clock()
         self._prune_recent_pairs(now)
+        self._prune_reported_pairs(now)
         if ws not in self.sockets:
             return False
         if self._next_cooldown_until.get(ws, 0.0) > now:
@@ -205,26 +296,68 @@ class Matchmaker:
             candidates = list(self.waiting)
             queued_at_ws = now
 
+        if not self._matching_config.allow_best_match_scan:
+            for candidate in candidates:
+                if candidate not in self.sockets:
+                    self._drop_from_queue(candidate)
+                    continue
+                if not await self._is_eligible(candidate):
+                    await self.disconnect(candidate)
+                    continue
+                if self._pair_is_blocked(ws, candidate, now):
+                    continue
+                decision = self._matching_engine.evaluate(
+                    self.preferences.get(ws, DEFAULT_PREFERENCES),
+                    self.preferences.get(candidate, DEFAULT_PREFERENCES),
+                    queued_at_ws,
+                    self._queued_at.get(candidate, now),
+                )
+                if decision is not None:
+                    await self._connect_pair(ws, candidate, decision)
+                    return True
+                break
+            return False
+
+        best: tuple[tuple[int, int, float], Any, MatchDecision] | None = None
         for candidate in candidates:
-            if candidate not in self.sockets:
+            if candidate not in self.sockets or candidate not in self.waiting:
                 self._drop_from_queue(candidate)
                 continue
             if not await self._is_eligible(candidate):
                 await self.disconnect(candidate)
                 continue
+            if ws not in self.sockets or ws in self.partners:
+                return False
             if self._pair_is_blocked(ws, candidate, now):
                 continue
+            candidate_queued_at = self._queued_at.get(candidate, now)
             decision = self._matching_engine.evaluate(
                 self.preferences.get(ws, DEFAULT_PREFERENCES),
                 self.preferences.get(candidate, DEFAULT_PREFERENCES),
                 queued_at_ws,
-                self._queued_at.get(candidate, now),
+                candidate_queued_at,
             )
-            if decision is not None:
-                await self._connect_pair(ws, candidate, decision)
-                return True
-            break
-        return False
+            if decision is None:
+                continue
+            in_fallback = int(
+                now - candidate_queued_at >= self._matching_config.relaxed_window_seconds
+            )
+            rank = (in_fallback, decision.score, -candidate_queued_at)
+            if best is None or rank > best[0]:
+                best = (rank, candidate, decision)
+
+        if best is None:
+            return False
+        _, best_candidate, best_decision = best
+        if (
+            ws not in self.sockets
+            or ws in self.partners
+            or best_candidate not in self.sockets
+            or best_candidate not in self.waiting
+        ):
+            return False
+        await self._connect_pair(ws, best_candidate, best_decision)
+        return True
 
     async def _enqueue(self, ws: Any) -> None:
         # State is changed before any await so concurrent tasks never
@@ -309,7 +442,11 @@ class Matchmaker:
 
     def mark_reported_pair(self, reporter: Any, reported: Any) -> None:
         if reporter in self.sockets and reported in self.sockets and reporter is not reported:
-            self._reported_pairs.add(frozenset((reporter, reported)))
+            now = self._clock()
+            self._prune_reported_pairs(now)
+            key, ttl = self._reported_pair_key_and_ttl(reporter, reported)
+            if ttl > 0:
+                self._reported_pairs[key] = max(self._reported_pairs.get(key, 0.0), now + ttl)
 
     async def next_partner(self, ws: Any) -> None:
         if ws not in self.sockets:
@@ -359,25 +496,32 @@ class Matchmaker:
         for recent in self._recent_partners.values():
             recent.pop(ws, None)
         self._queue_tasks.pop(ws, None)
-        self._reported_pairs = {pair for pair in self._reported_pairs if ws not in pair}
+        ws_marker = ("ws", str(id(ws)))
+        self._reported_pairs = {
+            pair: expires_at
+            for pair, expires_at in self._reported_pairs.items()
+            if ws_marker not in pair
+        }
 
     def has_message(self, ws: Any, message_id: str) -> bool:
-        return message_id in self._message_ids.get(ws, set())
+        room = self._room_by_ws.get(ws)
+        return room is not None and message_id in room.message_ids
 
     def report_context(self, ws: Any) -> tuple[Any, str, list[dict[str, str]]] | None:
-        partner = self.partners.get(ws)
-        conversation_id = self._conversation_ids.get(ws)
-        if partner is None or conversation_id is None:
+        room = self._room_by_ws.get(ws)
+        if room is None:
             return None
-        messages = self._conversation_messages.get(conversation_id, ())
+        partner = room.partner_of(ws)
+        if partner is None:
+            return None
         snapshot = [
             {
                 "sender": "reporter" if sender is ws else "reported",
                 "text": text,
             }
-            for sender, text in messages
+            for sender, text in room.messages
         ]
-        return partner, conversation_id, snapshot
+        return partner, room.conversation_id, snapshot
 
     async def relay(
         self,
@@ -386,8 +530,9 @@ class Matchmaker:
         message_id: str | None = None,
         reply_to: str | None = None,
     ) -> bool:
-        partner = self.partners.get(ws)
-        if partner is None:
+        room = self._room_by_ws.get(ws)
+        partner = room.partner_of(ws) if room is not None else None
+        if room is None or partner is None:
             await self._send(ws, NO_PARTNER)
             return False
 
@@ -401,11 +546,10 @@ class Matchmaker:
             await self.disconnect(partner)  # also tells ws the partner left
             return False
         if message_id is not None:
-            self._message_ids.setdefault(ws, set()).add(message_id)
-            self._message_ids.setdefault(partner, set()).add(message_id)
-        conversation_id = self._conversation_ids.get(ws)
-        if conversation_id is not None:
-            self._conversation_messages[conversation_id].append((ws, text))
+            room.message_ids.add(message_id)
+        room.messages.append((ws, text))
+        room.message_count += 1
+        room.messages_by_ws[ws] = room.messages_by_ws.get(ws, 0) + 1
         self._count_message()
         return True
 
@@ -416,11 +560,13 @@ class Matchmaker:
         emoji: str,
         active: bool,
     ) -> bool:
-        partner = self.partners.get(ws)
+        room = self._room_by_ws.get(ws)
+        partner = room.partner_of(ws) if room is not None else None
         if (
-            partner is None
+            room is None
+            or partner is None
             or emoji not in self.REACTIONS
-            or message_id not in self._message_ids.get(ws, set())
+            or message_id not in room.message_ids
         ):
             return False
 
