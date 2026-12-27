@@ -15,7 +15,7 @@ import {
   reportForm,
   reportSubmitBtn,
 } from './dom.js';
-import { clearActivities } from './activities.js';
+import { clearActivities, initPomodoroControls } from './activities.js';
 import { recordSentMessage } from './local_stats.js';
 import { closePickers } from './reactions.js';
 import { armNext, clearReply, markFailed, resetNext } from './log.js';
@@ -28,12 +28,17 @@ import { cancelViewportFrame, initViewport } from './viewport.js';
 
 const TYPING_SEND_MS = 2000;
 const SLASH_ACTIVITIES = {
-  '/wyr': 'wyr',
-  '/trivia': 'trivia',
-  '/speed': 'speed_chat',
+  '/wyr': ['wyr', 'start'],
+  '/trivia': ['trivia', 'start'],
+  '/speed': ['speed_chat', 'start'],
+  '/20q': ['twenty_q', 'start'],
+  '/2t1l': ['two_truths', 'start'],
+  '/pomo': ['pomodoro', 'open'],
+  '/prompt': ['language_practice', 'next'],
 };
 
 initViewport();
+initPomodoroControls(send);
 
 document.addEventListener('pointerdown', (event) => {
   closePickers(event.target.closest('.message-row'));
@@ -82,9 +87,10 @@ if (activitiesButton && activitiesDialog) {
   activitiesDialog.querySelectorAll('[data-activity-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const mode = btn.dataset.activityMode;
+      const action = btn.dataset.activityAction || 'start';
       activitiesDialog.close();
       if (state.paired && mode) {
-        send({ type: 'activity', mode, action: 'start' });
+        send({ type: 'activity', mode, action });
       }
     });
   });
@@ -121,7 +127,8 @@ form.addEventListener('submit', (e) => {
 
   if (Object.hasOwn(SLASH_ACTIVITIES, text)) {
     if (state.paired) {
-      send({ type: 'activity', mode: SLASH_ACTIVITIES[text], action: 'start' });
+      const [mode, action] = SLASH_ACTIVITIES[text];
+      send({ type: 'activity', mode, action });
     }
     return;
   }

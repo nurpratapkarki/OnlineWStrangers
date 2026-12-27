@@ -1,13 +1,27 @@
-import { speedTimerEl } from './dom.js';
+import {
+  pomoBar,
+  pomoClockEl,
+  pomoGoalEl,
+  pomoPhaseEl,
+  pomoPresetBtn,
+  pomoResetBtn,
+  pomoToggleBtn,
+  speedTimerEl,
+} from './dom.js';
 import { recordChatEnded, recordGameResult } from './local_stats.js';
 import { addNotice, append, hideTyping, setPaired, setStatus } from './log.js';
 
 let speedInterval = null;
 let speedEndsAt = 0;
 let triviaInterval = null;
+let pomoInterval = null;
+let pomoEndsAt = 0;
+let pomoState = null;
 let activeWyrCard = null;
 let activeTriviaCard = null;
 let activeSpeedVoteCard = null;
+let activeTwentyQCard = null;
+let activeTwoTruthsCard = null;
 
 function formatClock(totalSeconds) {
   const safe = Math.max(0, Math.ceil(totalSeconds));
@@ -32,12 +46,42 @@ function stopTriviaTimer() {
   triviaInterval = null;
 }
 
+function stopPomodoroUI() {
+  clearInterval(pomoInterval);
+  pomoInterval = null;
+  pomoEndsAt = 0;
+  pomoState = null;
+  if (pomoBar) pomoBar.hidden = true;
+}
+
 export function clearActivities() {
   stopSpeedTimer();
   stopTriviaTimer();
+  stopPomodoroUI();
   activeWyrCard = null;
   activeTriviaCard = null;
   activeSpeedVoteCard = null;
+  activeTwentyQCard = null;
+  activeTwoTruthsCard = null;
+}
+
+export function initPomodoroControls(send) {
+  pomoToggleBtn?.addEventListener('click', () => {
+    const action = pomoState?.running ? 'pause' : 'start';
+    send({ type: 'activity', mode: 'pomodoro', action });
+  });
+  pomoPresetBtn?.addEventListener('click', () => {
+    const nextPreset = pomoState?.preset === '50/10' ? '25/5' : '50/10';
+    send({
+      type: 'activity',
+      mode: 'pomodoro',
+      action: 'set_preset',
+      payload: { preset: nextPreset },
+    });
+  });
+  pomoResetBtn?.addEventListener('click', () => {
+    send({ type: 'activity', mode: 'pomodoro', action: 'reset' });
+  });
 }
 
 function startSpeedCountdown(seconds) {
@@ -79,6 +123,8 @@ export function addGameLauncherCard(send) {
   const games = [
     ['wyr', 'Would You Rather', 'Secret A/B vote'],
     ['trivia', 'Quick Trivia', '5 rounds · 15s'],
+    ['twenty_q', '20 Questions', 'Yes / No guessing'],
+    ['two_truths', 'Two Truths & a Lie', 'Spot the lie'],
   ];
   for (const [mode, name, tag] of games) {
     const btn = document.createElement('button');
@@ -432,6 +478,491 @@ function handleSpeedChatEvent(event, payload, send) {
   }
 }
 
+// ---- 20 Questions ------------------------------------------------------
+
+function renderTwentyQSetup(payload, send) {
+  const card = document.createElement('section');
+  card.className = 'activity-card';
+
+  const head = document.createElement('div');
+  head.className = 'activity-card-head';
+  const titleLabel = document.createElement('span');
+  titleLabel.textContent = '20 Questions';
+  const badge = document.createElement('span');
+  badge.className = 'activity-badge';
+  badge.textContent = `Round ${Number(payload.round) || 1}`;
+  head.append(titleLabel, badge);
+
+  if (payload.role !== 'thinker') {
+    const heading = document.createElement('h3');
+    heading.textContent = 'Stranger is thinking of something secret…';
+    const note = document.createElement('p');
+    note.className = 'activity-note';
+    note.textContent = 'You will get 20 yes/no questions once they lock it in.';
+    card.append(head, heading, note);
+    append(card);
+    activeTwentyQCard = { card, note };
+    return;
+  }
+
+  const heading = document.createElement('h3');
+  heading.textContent = 'Pick a secret word or thing';
+
+  const form = document.createElement('form');
+  form.className = 'activity-form';
+
+  const secretInput = document.createElement('input');
+  secretInput.type = 'text';
+  secretInput.maxLength = 60;
+  secretInput.required = true;
+  secretInput.className = 'activity-input';
+  secretInput.placeholder = 'e.g. Mount Everest, Pizza, Sherlock Holmes';
+  secretInput.setAttribute('aria-label', 'Secret word');
+
+  const categorySelect = document.createElement('select');
+  categorySelect.className = 'activity-input';
+  categorySelect.setAttribute('aria-label', 'Category');
+  for (const [val, label] of [
+    ['thing', 'Category: Thing'],
+    ['person', 'Category: Person'],
+    ['place', 'Category: Place'],
+    ['food', 'Category: Food'],
+    ['movie', 'Category: Movie / Show'],
+  ]) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = label;
+    categorySelect.appendChild(opt);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'activity-card-actions';
+  const startBtn = document.createElement('button');
+  startBtn.type = 'submit';
+  startBtn.className = 'btn solid quiet';
+  startBtn.textContent = 'Lock secret';
+  actions.appendChild(startBtn);
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const secret = secretInput.value.trim();
+    if (!secret) return;
+    send({
+      type: 'activity',
+      mode: 'twenty_q',
+      action: 'set_secret',
+      payload: { secret, category: categorySelect.value },
+    });
+  });
+
+  form.append(secretInput, categorySelect, actions);
+  card.append(head, heading, form);
+  append(card);
+  activeTwentyQCard = { card };
+}
+
+function renderTwentyQPlaying(payload, send) {
+  const card = document.createElement('section');
+  card.className = 'activity-card';
+
+  const head = document.createElement('div');
+  head.className = 'activity-card-head';
+  const titleLabel = document.createElement('span');
+  titleLabel.textContent = `20 Questions · ${String(payload.category || 'thing')}`;
+  const badge = document.createElement('span');
+  badge.className = 'activity-badge';
+  badge.textContent = `${Number(payload.questions_left) || 20} left`;
+  head.append(titleLabel, badge);
+
+  const heading = document.createElement('h3');
+  heading.textContent = payload.role === 'thinker'
+    ? `Your secret: ${String(payload.secret || '')}`
+    : 'Ask yes/no questions in chat to guess the secret!';
+
+  const note = document.createElement('p');
+  note.className = 'activity-note';
+  note.textContent = payload.role === 'thinker'
+    ? 'Tap a button below each time stranger asks a question.'
+    : 'Waiting for your first question…';
+
+  const actions = document.createElement('div');
+  actions.className = 'activity-card-actions';
+
+  const controlButtons = [];
+  if (payload.role === 'thinker') {
+    for (const [ans, label, solid] of [
+      ['yes', 'Yes', false],
+      ['no', 'No', false],
+      ['sometimes', 'Sometimes', false],
+      ['correct', 'You got it!', true],
+    ]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn quiet' + (solid ? ' solid' : '');
+      btn.textContent = label;
+      btn.addEventListener('click', () => {
+        send({ type: 'activity', mode: 'twenty_q', action: 'reply', payload: { answer: ans } });
+      });
+      controlButtons.push(btn);
+      actions.appendChild(btn);
+    }
+  } else {
+    const giveUpBtn = document.createElement('button');
+    giveUpBtn.type = 'button';
+    giveUpBtn.className = 'btn quiet';
+    giveUpBtn.textContent = 'Reveal answer';
+    giveUpBtn.addEventListener('click', () => {
+      send({ type: 'activity', mode: 'twenty_q', action: 'give_up' });
+    });
+    controlButtons.push(giveUpBtn);
+    actions.appendChild(giveUpBtn);
+  }
+
+  const swapBtn = document.createElement('button');
+  swapBtn.type = 'button';
+  swapBtn.className = 'btn solid quiet';
+  swapBtn.textContent = 'Swap roles & play again';
+  swapBtn.hidden = true;
+  swapBtn.addEventListener('click', () => {
+    send({ type: 'activity', mode: 'twenty_q', action: 'next_round' });
+  });
+  actions.appendChild(swapBtn);
+
+  card.append(head, heading, note, actions);
+  append(card);
+  activeTwentyQCard = { badge, note, controlButtons, swapBtn };
+}
+
+function handleTwentyQEvent(event, payload, send) {
+  if (event === 'setup') {
+    renderTwentyQSetup(payload, send);
+  } else if (event === 'playing') {
+    renderTwentyQPlaying(payload, send);
+  } else if (event === 'answer' && activeTwentyQCard) {
+    if (activeTwentyQCard.badge) {
+      activeTwentyQCard.badge.textContent = `${Number(payload.questions_left) || 0} left`;
+    }
+    if (activeTwentyQCard.note) {
+      const label = String(payload.answer || '').toUpperCase();
+      activeTwentyQCard.note.textContent = `Q${Number(payload.questions_asked) || 1}: ${label}`;
+    }
+  } else if (event === 'finished') {
+    recordGameResult(Boolean(payload.won));
+    if (activeTwentyQCard) {
+      (activeTwentyQCard.controlButtons || []).forEach((btn) => { btn.disabled = true; });
+      if (activeTwentyQCard.swapBtn) activeTwentyQCard.swapBtn.hidden = false;
+      if (activeTwentyQCard.note) {
+        activeTwentyQCard.note.textContent = payload.guessed
+          ? `Guessed in ${Number(payload.questions_asked) || 0} questions! Secret: ${payload.secret}`
+          : `Round over — the secret was: ${payload.secret}`;
+      }
+    } else {
+      addNotice(`20 Questions over — secret was: ${payload.secret}`);
+    }
+  }
+}
+
+// ---- Two Truths & a Lie ------------------------------------------------
+
+function renderTwoTruthsSetup(payload, send) {
+  const card = document.createElement('section');
+  card.className = 'activity-card';
+
+  const head = document.createElement('div');
+  head.className = 'activity-card-head';
+  const titleLabel = document.createElement('span');
+  titleLabel.textContent = 'Two Truths & a Lie';
+  const badge = document.createElement('span');
+  badge.className = 'activity-badge';
+  badge.textContent = `Round ${Number(payload.round) || 1}`;
+  head.append(titleLabel, badge);
+
+  if (payload.role !== 'author') {
+    const heading = document.createElement('h3');
+    heading.textContent = 'Stranger is writing two truths and a lie…';
+    const note = document.createElement('p');
+    note.className = 'activity-note';
+    note.textContent = 'Get ready to spot the lie!';
+    card.append(head, heading, note);
+    append(card);
+    activeTwoTruthsCard = { card };
+    return;
+  }
+
+  const heading = document.createElement('h3');
+  heading.textContent = 'Write 3 short statements (and mark which one is the lie)';
+
+  const form = document.createElement('form');
+  form.className = 'activity-form';
+
+  const inputs = [];
+  for (let i = 0; i < 3; i += 1) {
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.maxLength = 140;
+    inp.required = true;
+    inp.className = 'activity-input';
+    inp.placeholder = `Statement ${i + 1}`;
+    inp.setAttribute('aria-label', `Statement ${i + 1}`);
+    inputs.push(inp);
+    form.appendChild(inp);
+  }
+
+  const lieSelect = document.createElement('select');
+  lieSelect.className = 'activity-input';
+  lieSelect.setAttribute('aria-label', 'Which statement is the lie?');
+  for (let i = 0; i < 3; i += 1) {
+    const opt = document.createElement('option');
+    opt.value = String(i);
+    opt.textContent = `Lie is Statement ${i + 1}`;
+    lieSelect.appendChild(opt);
+  }
+  form.appendChild(lieSelect);
+
+  const actions = document.createElement('div');
+  actions.className = 'activity-card-actions';
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'submit';
+  submitBtn.className = 'btn solid quiet';
+  submitBtn.textContent = 'Send (shuffled)';
+  actions.appendChild(submitBtn);
+  form.appendChild(actions);
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const statements = inputs.map((el) => el.value.trim());
+    if (statements.some((s) => !s)) return;
+    send({
+      type: 'activity',
+      mode: 'two_truths',
+      action: 'submit',
+      payload: { statements, lie_index: Number(lieSelect.value) },
+    });
+  });
+
+  card.append(head, heading, form);
+  append(card);
+  activeTwoTruthsCard = { card };
+}
+
+function renderTwoTruthsGuessing(payload, send) {
+  const card = document.createElement('section');
+  card.className = 'activity-card';
+
+  const head = document.createElement('div');
+  head.className = 'activity-card-head';
+  const titleLabel = document.createElement('span');
+  titleLabel.textContent = 'Two Truths & a Lie';
+  const badge = document.createElement('span');
+  badge.className = 'activity-badge';
+  badge.textContent = payload.role === 'guesser' ? 'Spot the lie' : 'Waiting…';
+  head.append(titleLabel, badge);
+
+  const optionsWrap = document.createElement('div');
+  optionsWrap.className = 'activity-options';
+  const buttons = [];
+  const statements = Array.isArray(payload.statements) ? payload.statements : [];
+  statements.forEach((text, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'activity-choice';
+    btn.disabled = payload.role !== 'guesser';
+
+    const span = document.createElement('span');
+    span.textContent = `${idx + 1}. ${String(text)}`;
+    const tag = document.createElement('span');
+    tag.className = 'activity-choice-tag';
+    if (payload.role === 'author' && idx === payload.lie_index) {
+      tag.textContent = 'Your lie';
+    }
+    btn.append(span, tag);
+
+    if (payload.role === 'guesser') {
+      btn.addEventListener('click', () => {
+        buttons.forEach((other) => { other.disabled = true; });
+        btn.classList.add('selected');
+        send({ type: 'activity', mode: 'two_truths', action: 'guess', payload: { index: idx } });
+      });
+    }
+    buttons.push(btn);
+    optionsWrap.appendChild(btn);
+  });
+
+  const note = document.createElement('p');
+  note.className = 'activity-note';
+  note.textContent = payload.role === 'guesser'
+    ? 'Tap the statement you think is the lie.'
+    : 'Statements shuffled! Waiting for stranger to guess…';
+
+  const actions = document.createElement('div');
+  actions.className = 'activity-card-actions';
+  actions.hidden = true;
+  const swapBtn = document.createElement('button');
+  swapBtn.type = 'button';
+  swapBtn.className = 'btn solid quiet';
+  swapBtn.textContent = 'Swap roles & play again';
+  swapBtn.addEventListener('click', () => {
+    send({ type: 'activity', mode: 'two_truths', action: 'next_round' });
+  });
+  actions.appendChild(swapBtn);
+
+  card.append(head, optionsWrap, note, actions);
+  append(card);
+  activeTwoTruthsCard = { buttons, note, actions, badge };
+}
+
+function handleTwoTruthsEvent(event, payload, send) {
+  if (event === 'setup') {
+    renderTwoTruthsSetup(payload, send);
+  } else if (event === 'guessing') {
+    renderTwoTruthsGuessing(payload, send);
+  } else if (event === 'reveal') {
+    recordGameResult(Boolean(payload.won));
+    if (activeTwoTruthsCard && activeTwoTruthsCard.buttons) {
+      activeTwoTruthsCard.badge.textContent = payload.guesser_correct ? 'Caught!' : 'Fooled!';
+      activeTwoTruthsCard.buttons.forEach((btn, idx) => {
+        btn.disabled = true;
+        btn.classList.toggle('correct', idx === payload.lie_index);
+        const tags = [];
+        if (idx === payload.lie_index) tags.push('LIE');
+        if (idx === payload.guess_index) tags.push('Picked');
+        const tagEl = btn.querySelector('.activity-choice-tag');
+        if (tagEl) tagEl.textContent = tags.join(' · ');
+      });
+      activeTwoTruthsCard.note.textContent = payload.guesser_correct
+        ? 'The lie was spotted!'
+        : 'The lie slipped past!';
+      activeTwoTruthsCard.actions.hidden = false;
+    }
+  }
+}
+
+// ---- Study Buddy Pomodoro ----------------------------------------------
+
+function renderPomodoro(payload) {
+  if (!pomoBar) return;
+  clearInterval(pomoInterval);
+  pomoInterval = null;
+
+  pomoState = payload;
+  pomoBar.hidden = false;
+  const phaseLabel = payload.phase === 'break'
+    ? `BREAK #${Number(payload.cycle) || 1}`
+    : `FOCUS #${Number(payload.cycle) || 1}`;
+  if (pomoPhaseEl) pomoPhaseEl.textContent = phaseLabel;
+  if (pomoPresetBtn) pomoPresetBtn.textContent = String(payload.preset || '25/5');
+  if (pomoToggleBtn) pomoToggleBtn.textContent = payload.running ? 'Pause' : 'Start';
+  if (pomoGoalEl) {
+    pomoGoalEl.textContent = payload.goal ? `· ${payload.goal}` : '';
+  }
+
+  const remaining = Math.max(0, Number(payload.remaining_sec) || 0);
+  if (pomoClockEl) pomoClockEl.textContent = formatClock(remaining);
+
+  if (payload.running && remaining > 0) {
+    pomoEndsAt = Date.now() + remaining * 1000;
+    pomoInterval = setInterval(() => {
+      const left = Math.max(0, (pomoEndsAt - Date.now()) / 1000);
+      if (pomoClockEl) pomoClockEl.textContent = formatClock(left);
+      if (left <= 0) {
+        clearInterval(pomoInterval);
+        pomoInterval = null;
+      }
+    }, 250);
+  }
+
+  if (payload.notice) {
+    addNotice(payload.notice);
+  }
+}
+
+// ---- Language Practice (EN <-> NE) -------------------------------------
+
+const TOPIC_LABELS = {
+  all: 'All',
+  everyday: 'Everyday',
+  food: 'Food',
+  travel: 'Travel',
+  work_study: 'Work & Study',
+  small_talk: 'Small Talk',
+};
+
+function renderLanguageCard(payload, send) {
+  const card = document.createElement('section');
+  card.className = 'activity-card';
+
+  const head = document.createElement('div');
+  head.className = 'activity-card-head';
+  const titleLabel = document.createElement('span');
+  titleLabel.textContent = 'Language Practice · EN ↔ NE';
+  const badge = document.createElement('span');
+  badge.className = 'activity-badge';
+  badge.textContent = TOPIC_LABELS[payload.topic] || String(payload.topic || '');
+  head.append(titleLabel, badge);
+
+  const heading = document.createElement('h3');
+  heading.textContent = String(payload.scenario || '');
+
+  const lines = document.createElement('div');
+  lines.className = 'lang-lines';
+  for (const [k, v] of [
+    ['EN', payload.en],
+    ['NE (Roman)', payload.ne_roman],
+    ['नेपाली', payload.ne_devanagari],
+  ]) {
+    const row = document.createElement('div');
+    row.className = 'lang-line';
+    const label = document.createElement('strong');
+    label.textContent = `${k}: `;
+    const text = document.createElement('span');
+    text.textContent = String(v || '');
+    row.append(label, text);
+    lines.appendChild(row);
+  }
+
+  const tip = document.createElement('p');
+  tip.className = 'activity-note';
+  tip.textContent = payload.tip ? `Tip: ${payload.tip}` : '';
+
+  const topicsBar = document.createElement('div');
+  topicsBar.className = 'lang-topics';
+  const topics = Array.isArray(payload.topics) ? payload.topics : Object.keys(TOPIC_LABELS);
+  for (const t of topics) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'lang-topic-chip' + (t === payload.selected_topic ? ' selected' : '');
+    chip.textContent = TOPIC_LABELS[t] || t;
+    chip.addEventListener('click', () => {
+      send({
+        type: 'activity',
+        mode: 'language_practice',
+        action: 'set_topic',
+        payload: { topic: t },
+      });
+    });
+    topicsBar.appendChild(chip);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'activity-card-actions';
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button';
+  nextBtn.className = 'btn solid quiet';
+  nextBtn.textContent = 'Next card';
+  nextBtn.addEventListener('click', () => {
+    send({
+      type: 'activity',
+      mode: 'language_practice',
+      action: 'next',
+      payload: { topic: payload.selected_topic || 'all' },
+    });
+  });
+  actions.appendChild(nextBtn);
+
+  card.append(head, heading, lines, tip, topicsBar, actions);
+  append(card);
+}
+
 export function handleActivityFrame(frame, send) {
   const payload = frame.payload && typeof frame.payload === 'object' ? frame.payload : {};
   if (frame.mode === 'wyr') {
@@ -440,5 +971,13 @@ export function handleActivityFrame(frame, send) {
     handleTriviaEvent(frame.event, payload, send);
   } else if (frame.mode === 'speed_chat') {
     handleSpeedChatEvent(frame.event, payload, send);
+  } else if (frame.mode === 'twenty_q') {
+    handleTwentyQEvent(frame.event, payload, send);
+  } else if (frame.mode === 'two_truths') {
+    handleTwoTruthsEvent(frame.event, payload, send);
+  } else if (frame.mode === 'pomodoro') {
+    renderPomodoro(payload);
+  } else if (frame.mode === 'language_practice' && frame.event === 'card') {
+    renderLanguageCard(payload, send);
   }
 }

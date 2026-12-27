@@ -301,3 +301,104 @@
   height: 1px;
   opacity: 0;
 }
+
+/* Study Buddy Pomodoro bar */
+.pomo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 20px;
+  background: var(--bg);
+  border-bottom: 1.5px solid var(--fg);
+}
+
+.pomo-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pomo-phase {
+  padding: 2px 8px;
+  border: 1.5px solid var(--fg);
+  border-radius: 999px;
+  font: 700 11px/1.2 var(--mono);
+  letter-spacing: 0.08em;
+}
+
+.pomo-clock {
+  font: 700 16px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pomo-goal {
+  font-size: 13px;
+  opacity: 0.78;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pomo-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Form inputs inside 20Q / 2T1L cards */
+.activity-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.activity-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 11px;
+  border: 1.5px solid var(--fg);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.35 var(--sans);
+}
+
+/* Language practice cards */
+.lang-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1.5px dashed var(--fg);
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.lang-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lang-topic-chip {
+  padding: 4px 9px;
+  border: 1.5px solid var(--fg);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 600 11.5px/1.2 var(--mono);
+  cursor: pointer;
+}
+
+.lang-topic-chip.selected,
+.lang-topic-chip:hover {
+  background: var(--fg);
+  color: var(--bg);
+}

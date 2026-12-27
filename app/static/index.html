@@ -57,6 +57,18 @@
     <span id="speed-timer" class="speed-timer" aria-live="off" hidden></span>
     <span class="shortcut-hint" aria-hidden="true"><code>/next</code> · <code>/wyr</code> · <code>/trivia</code></span>
   </div>
+  <div id="pomo-bar" class="pomo-bar" hidden>
+    <div class="pomo-main">
+      <span id="pomo-phase" class="pomo-phase">FOCUS</span>
+      <b id="pomo-clock" class="pomo-clock">25:00</b>
+      <span id="pomo-goal" class="pomo-goal"></span>
+    </div>
+    <div class="pomo-controls">
+      <button type="button" id="pomo-toggle" class="btn quiet">Start</button>
+      <button type="button" id="pomo-preset" class="btn quiet">25/5</button>
+      <button type="button" id="pomo-reset" class="btn quiet">Reset</button>
+    </div>
+  </div>
   <p id="preferences-storage-note" class="preferences-storage-note" role="status" hidden></p>
 
   <div id="log" role="log" aria-live="polite" aria-relevant="additions"></div>
@@ -110,7 +122,7 @@
   <div class="activities-dialog-inner">
     <p class="eyebrow">Activities</p>
     <h2 id="activities-heading">Play or set a timer</h2>
-    <p class="activities-intro">Start a quick game or timed round together. You can also type <code>/wyr</code>, <code>/trivia</code>, or <code>/speed</code>.</p>
+    <p class="activities-intro">Start a game, timer, or prompt deck together. Slash commands: <code>/wyr</code>, <code>/trivia</code>, <code>/20q</code>, <code>/2t1l</code>, <code>/speed</code>, <code>/pomo</code>, <code>/prompt</code>.</p>
     <div class="activities-menu">
       <button type="button" class="activity-launch-btn" data-activity-mode="wyr">
         <strong>Would You Rather</strong>
@@ -120,9 +132,25 @@
         <strong>Quick Trivia (5 rounds)</strong>
         <span>15 seconds per question. Head-to-head score.</span>
       </button>
+      <button type="button" class="activity-launch-btn" data-activity-mode="twenty_q">
+        <strong>20 Questions</strong>
+        <span>One thinks of a secret; the other asks up to 20 yes/no questions.</span>
+      </button>
+      <button type="button" class="activity-launch-btn" data-activity-mode="two_truths">
+        <strong>Two Truths &amp; a Lie</strong>
+        <span>Submit three short statements; stranger spots the lie.</span>
+      </button>
       <button type="button" class="activity-launch-btn" data-activity-mode="speed_chat">
         <strong>Speed Chat (3 min)</strong>
         <span>Countdown timer with a private Keep or Next vote at 0:00.</span>
+      </button>
+      <button type="button" class="activity-launch-btn" data-activity-mode="pomodoro" data-activity-action="open">
+        <strong>Study Pomodoro (25/5)</strong>
+        <span>Shared focus &amp; break timer with check-in prompts.</span>
+      </button>
+      <button type="button" class="activity-launch-btn" data-activity-mode="language_practice">
+        <strong>Language Practice (EN ↔ NE)</strong>
+        <span>Bilingual everyday prompts in English, Romanized Nepali, and नेपाली.</span>
       </button>
     </div>
     <div class="activities-dialog-actions">

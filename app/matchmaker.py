@@ -92,6 +92,7 @@ class RoomSession:
     had_moderation_warning: set[Any] = field(default_factory=set)
     activity: Any = None
     speed_chat: Any = None
+    pomodoro: Any = None
     rematch_votes: set[Any] = field(default_factory=set)
     rematch_code: str | None = None
     is_rematch: bool = False
@@ -799,6 +800,12 @@ class Matchmaker:
             await self.disconnect(partner)
             return False
         return True
+
+    def record_activity_text(self, ws: Any, text: str) -> None:
+        """Append user-authored activity text to the room's report evidence buffer."""
+        room = self._room_by_ws.get(ws)
+        if room is not None and text:
+            room.messages.append((ws, text))
 
     async def handle_activity(
         self,

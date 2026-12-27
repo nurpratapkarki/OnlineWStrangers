@@ -60,11 +60,25 @@ ACTIVITY_RULES = ((12, 10.0),)
 # Rematch code join attempts tolerated per minute per connection.
 REMATCH_JOIN_RULES = ((5, 60.0),)
 METRICS_FLUSH_INTERVAL_SECONDS = 30.0
-ALLOWED_ACTIVITY_MODES = frozenset({"wyr", "trivia", "speed_chat"})
+ALLOWED_ACTIVITY_MODES = frozenset(
+    {
+        "wyr",
+        "trivia",
+        "speed_chat",
+        "twenty_q",
+        "two_truths",
+        "pomodoro",
+        "language_practice",
+    }
+)
 SLASH_ACTIVITY_COMMANDS = {
     "/wyr": ("wyr", "start"),
     "/trivia": ("trivia", "start"),
     "/speed": ("speed_chat", "start"),
+    "/20q": ("twenty_q", "start"),
+    "/2t1l": ("two_truths", "start"),
+    "/pomo": ("pomodoro", "open"),
+    "/prompt": ("language_practice", "next"),
 }
 PREFERENCE_FRAME_TIMEOUT_SECONDS = 1.0
 WS_HEARTBEAT_INTERVAL_SECONDS = 25.0
@@ -440,6 +454,78 @@ async def _restrict_other_connections(
             await ws.close(code=CLOSE_POLICY)
 
 
+def _extract_activity_user_texts(
+    mode: str,
+    action: str,
+    payload: dict,
+) -> list[str]:
+    """Return all user-authored text fields that must pass moderation."""
+    if mode == "twenty_q" and action == "set_secret":
+        secret = payload.get("secret")
+        return [secret] if isinstance(secret, str) and secret.strip() else []
+    if mode == "two_truths" and action == "submit":
+        statements = payload.get("statements")
+        if isinstance(statements, list):
+            return [s for s in statements if isinstance(s, str) and s.strip()]
+    if mode == "pomodoro" and action == "set_goal":
+        goal = payload.get("goal")
+        return [goal] if isinstance(goal, str) and goal.strip() else []
+    return []
+
+
+async def _moderate_activity_texts(
+    ws: WebSocket,
+    texts: list[str],
+    limits: ConnLimits,
+    ip: str,
+    device_id: str | None,
+) -> tuple[bool, int | None]:
+    """Run user-authored activity text through ModerationEngine before relay."""
+    for text in texts:
+        try:
+            decision = await asyncio.to_thread(
+                _moderation_engine().evaluate_message, ip, text, device_id
+            )
+        except ModerationStorageError:
+            logger.exception("Moderation storage failed while evaluating activity text")
+            await _send_temporary_failure(ws)
+            return False, CLOSE_TRY_AGAIN_LATER
+
+        if decision.rate_limited:
+            close_code = await reject_message(ws, {}, decision.retry_after, limits)
+            return False, close_code
+
+        if decision.reason == "sensitive_info":
+            await _send_moderation_warning(ws, {}, decision, delivered=False)
+            return False, None
+
+        if decision.blocked and decision.reason == "blocked_term" and not decision.banned:
+            await _send_moderation_warning(ws, {}, decision, delivered=False)
+            return False, None
+
+        if decision.banned:
+            retry_after = math.ceil(decision.retry_after)
+            await _send_restriction(ws, retry_after, {}, delivered=False)
+            await matchmaker.disconnect(ws)
+            await _restrict_other_connections(ip, ws, retry_after)
+            return False, CLOSE_POLICY
+
+        if decision.warning:
+            await _send_moderation_warning(ws, {}, decision, delivered=True)
+
+        if not decision.allowed or decision.blocked:
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "error",
+                    "text": "That text could not be submitted.",
+                }
+            )
+            return False, None
+
+    return True, None
+
+
 async def reject_message(
     ws: WebSocket,
     frame: dict,
@@ -746,7 +832,18 @@ async def handle_frame(
                 }
             )
             return None
-        await matchmaker.handle_activity(ws, mode, action, payload)
+        user_texts = _extract_activity_user_texts(mode, action, payload)
+        if user_texts:
+            ok, close_code = await _moderate_activity_texts(ws, user_texts, limits, ip, device_id)
+            if close_code is not None:
+                return close_code
+            if not ok:
+                return None
+
+        accepted = await matchmaker.handle_activity(ws, mode, action, payload)
+        if accepted and user_texts:
+            for item in user_texts:
+                matchmaker.record_activity_text(ws, f"[{mode}] {item.strip()}")
 
     elif kind == "rematch":
         action = frame.get("action")

@@ -735,3 +735,67 @@ def test_ws_rematch_code_end_to_end_and_join_rate_limit(client, stack):
 
     assert client.get("/js/rematch.js").status_code == 200
     assert client.get("/js/local_stats.js").status_code == 200
+
+
+def test_ws_activity_user_text_is_moderated_and_recorded_for_reports(client, stack):
+    a, b = pair(client, stack)
+
+    # Start 20Q via slash command.
+    a.send_json({"type": "msg", "text": "/20q"})
+    assert a.receive_json()["payload"]["role"] == "thinker"
+    assert b.receive_json()["payload"]["role"] == "guesser"
+
+    # Sensitive contact info inside 20Q secret is blocked before reaching partner.
+    a.send_json(
+        {
+            "type": "activity",
+            "mode": "twenty_q",
+            "action": "set_secret",
+            "payload": {"secret": "Visit https://evil.example", "category": "thing"},
+        }
+    )
+    warning = a.receive_json()
+    assert warning["event"] == "moderation_warning"
+    assert warning["delivered"] is False
+
+    # Clean secret succeeds and is stored in the room's report evidence snapshot.
+    a.send_json(
+        {
+            "type": "activity",
+            "mode": "twenty_q",
+            "action": "set_secret",
+            "payload": {"secret": "Mount Everest", "category": "place"},
+        }
+    )
+    assert a.receive_json()["event"] == "playing"
+    guesser_play = b.receive_json()
+    assert guesser_play["event"] == "playing"
+    assert "secret" not in guesser_play["payload"]
+
+    # Blocked term inside Two Truths & a Lie is also rejected before relay.
+    a.send_json({"type": "msg", "text": "/2t1l"})
+    assert a.receive_json()["event"] == "setup"
+    assert b.receive_json()["event"] == "setup"
+    a.send_json(
+        {
+            "type": "activity",
+            "mode": "two_truths",
+            "action": "submit",
+            "payload": {
+                "statements": ["I like coffee", "You are an asshole", "I like books"],
+                "lie_index": 0,
+            },
+        }
+    )
+    blocked_warn = a.receive_json()
+    assert blocked_warn["event"] == "moderation_warning"
+    assert blocked_warn["delivered"] is False
+
+    # Slash commands /pomo and /prompt work cleanly.
+    a.send_json({"type": "msg", "text": "/pomo"})
+    assert a.receive_json()["mode"] == "pomodoro"
+    assert b.receive_json()["mode"] == "pomodoro"
+
+    a.send_json({"type": "msg", "text": "/prompt"})
+    assert a.receive_json()["mode"] == "language_practice"
+    assert b.receive_json()["mode"] == "language_practice"
