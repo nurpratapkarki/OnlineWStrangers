@@ -9,6 +9,7 @@ const MOOD_LABELS = {
   any: 'Any mood',
   casual: 'Casual',
   vent: 'I want to vent',
+  speed_chat: 'Speed chat (3 min)',
   language_practice: 'Language practice',
   study_buddy: 'Study buddy',
   play_a_game: 'Play a game',

@@ -1,4 +1,6 @@
 import {
+  activitiesButton,
+  activitiesDialog,
   dot,
   exitBtn,
   input,
@@ -193,9 +195,11 @@ export function setPaired(value) {
 
   state.paired = value;
   reportBtn.disabled = !value;
+  if (activitiesButton) activitiesButton.disabled = !value;
   if (!value) {
     reportSubmitBtn.disabled = false;
     if (reportDialog.open) reportDialog.close();
+    if (activitiesDialog && activitiesDialog.open) activitiesDialog.close();
   }
   if (!value) clearReply();
   input.disabled = !value;

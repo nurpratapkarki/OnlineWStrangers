@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="/css/landing.css">
 <link rel="stylesheet" href="/css/chat.css">
 <link rel="stylesheet" href="/css/messages.css">
+<link rel="stylesheet" href="/css/activities.css">
 <link rel="stylesheet" href="/css/responsive.css">
 <script type="module" src="/js/main.js"></script>
 </head>
@@ -37,6 +38,7 @@
       <p>Talk to a stranger. Nobody knows who you are.</p>
     </div>
     <div class="chat-actions">
+      <button type="button" id="activities-button" class="btn quiet" disabled>Games</button>
       <button type="button" id="preferences-button" class="btn quiet" hidden>Preferences</button>
       <button type="button" id="report" class="btn quiet" disabled>Report</button>
       <button type="button" id="exit" class="btn quiet" disabled>
@@ -51,7 +53,8 @@
   <div class="statusbar">
     <i class="dot" id="dot" data-state="off"></i>
     <span id="status">Choose your preferences to start.</span>
-    <span class="shortcut-hint" aria-hidden="true"><code>/next</code> · <code>/exit</code></span>
+    <span id="speed-timer" class="speed-timer" aria-live="off" hidden></span>
+    <span class="shortcut-hint" aria-hidden="true"><code>/next</code> · <code>/wyr</code> · <code>/trivia</code></span>
   </div>
   <p id="preferences-storage-note" class="preferences-storage-note" role="status" hidden></p>
 
@@ -100,6 +103,31 @@
 
   <p class="fine">18+ only · Messages aren't saved. Preferences may be kept in this browser; the chat disappears when someone leaves. <a href="/legal">Terms &amp; Privacy</a></p>
 </div>
+
+<dialog id="activities-dialog" class="activities-dialog" aria-labelledby="activities-heading">
+  <div class="activities-dialog-inner">
+    <p class="eyebrow">Activities</p>
+    <h2 id="activities-heading">Play or set a timer</h2>
+    <p class="activities-intro">Start a quick game or timed round together. You can also type <code>/wyr</code>, <code>/trivia</code>, or <code>/speed</code>.</p>
+    <div class="activities-menu">
+      <button type="button" class="activity-launch-btn" data-activity-mode="wyr">
+        <strong>Would You Rather</strong>
+        <span>Pick A or B secretly, then see if you match.</span>
+      </button>
+      <button type="button" class="activity-launch-btn" data-activity-mode="trivia">
+        <strong>Quick Trivia (5 rounds)</strong>
+        <span>15 seconds per question. Head-to-head score.</span>
+      </button>
+      <button type="button" class="activity-launch-btn" data-activity-mode="speed_chat">
+        <strong>Speed Chat (3 min)</strong>
+        <span>Countdown timer with a private Keep or Next vote at 0:00.</span>
+      </button>
+    </div>
+    <div class="activities-dialog-actions">
+      <button type="button" id="activities-cancel" class="btn quiet">Close</button>
+    </div>
+  </div>
+</dialog>
 
 <dialog id="report-dialog" class="report-dialog" aria-labelledby="report-heading">
   <form id="report-form">

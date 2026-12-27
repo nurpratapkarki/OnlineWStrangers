@@ -12,10 +12,11 @@ import random
 import time
 import uuid
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.activities import DEFAULT_ACTIVITY_CONFIG, ActivityConfig, ActivityController
 from app.matching import (
     DEFAULT_MATCHING_CONFIG,
     DEFAULT_PREFERENCES,
@@ -85,6 +86,8 @@ class RoomSession:
     messages_by_ws: dict[Any, int] = field(default_factory=dict)
     timers: list[asyncio.Task[None]] = field(default_factory=list)
     had_moderation_warning: set[Any] = field(default_factory=set)
+    activity: Any = None
+    speed_chat: Any = None
 
     def partner_of(self, ws: Any) -> Any | None:
         if ws is self.ws_a:
@@ -110,6 +113,7 @@ class Matchmaker:
         clock: Callable[[], float] = time.monotonic,
         matching_config: MatchingConfig = DEFAULT_MATCHING_CONFIG,
         eligibility_check: Callable[[Any], Awaitable[bool]] | None = None,
+        activity_config: ActivityConfig = DEFAULT_ACTIVITY_CONFIG,
     ) -> None:
         self.waiting: deque[Any] = deque()
         self.sockets: set[Any] = set()
@@ -128,6 +132,13 @@ class Matchmaker:
         self._matching_engine = MatchingEngine(matching_config, clock)
         self._matching_config = matching_config
         self._eligibility_check = eligibility_check
+        self._activities = ActivityController(
+            send=self._send,
+            is_room_active=self._is_room_active,
+            on_speed_chat_split=self._on_speed_chat_split,
+            clock=clock,
+            config=activity_config,
+        )
         self.messages_total = 0
         self._recent: deque[float] = deque()  # delivery times, last 60s only
 
@@ -161,6 +172,16 @@ class Matchmaker:
         except Exception:  # noqa: BLE001
             return False
 
+    def _is_room_active(self, room: RoomSession) -> bool:
+        return self.rooms.get(room.conversation_id) is room
+
+    async def _on_speed_chat_split(self, room: RoomSession, next_requester: Any | None) -> None:
+        if not self._is_room_active(room):
+            return
+        self._unpair(room.ws_a)
+        if next_requester is not None and next_requester in self.sockets:
+            await self._enqueue(next_requester)
+
     def _unpair(self, ws: Any) -> Any | None:
         """Break the pairing synchronously and return the old partner."""
         partner = self.partners.pop(ws, None)
@@ -171,6 +192,7 @@ class Matchmaker:
             partner_room = self._room_by_ws.pop(partner, None)
             active_room = room or partner_room
             if active_room is not None:
+                self._activities.cleanup_room(active_room)
                 active_room.cancel_timers()
                 self.rooms.pop(active_room.conversation_id, None)
         return partner
@@ -276,6 +298,7 @@ class Matchmaker:
             icebreaker = _system("icebreaker", random.choice(ICEBREAKERS))
             await self._send(ws, icebreaker)
             await self._send(partner, icebreaker)
+        await self._activities.on_room_connected(room)
 
     async def _try_pair_waiting_socket(self, ws: Any) -> bool:
         now = self._clock()
@@ -583,6 +606,20 @@ class Matchmaker:
             await self.disconnect(partner)
             return False
         return True
+
+    async def handle_activity(
+        self,
+        ws: Any,
+        mode: str,
+        action: str,
+        payload: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Dispatch an in-room activity action (games, Speed Chat)."""
+        room = self._room_by_ws.get(ws)
+        if room is None:
+            await self._send(ws, NO_PARTNER)
+            return False
+        return await self._activities.handle(room, ws, mode, action, payload or {})
 
     async def typing(self, ws: Any) -> None:
         """Forward a typing event to the partner only. Dropped if no partner."""

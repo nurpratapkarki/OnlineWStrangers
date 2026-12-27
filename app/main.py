@@ -53,6 +53,14 @@ STRIKE_RULES = ((5, 60.0),)
 REPORT_RULES = ((3, 60.0),)
 # Client-initiated heartbeat pings tolerated per minute per connection.
 PING_RULES = ((12, 60.0),)
+# In-room activity actions tolerated per 10 seconds per connection.
+ACTIVITY_RULES = ((12, 10.0),)
+ALLOWED_ACTIVITY_MODES = frozenset({"wyr", "trivia", "speed_chat"})
+SLASH_ACTIVITY_COMMANDS = {
+    "/wyr": ("wyr", "start"),
+    "/trivia": ("trivia", "start"),
+    "/speed": ("speed_chat", "start"),
+}
 PREFERENCE_FRAME_TIMEOUT_SECONDS = 1.0
 WS_HEARTBEAT_INTERVAL_SECONDS = 25.0
 WS_HEARTBEAT_TIMEOUT_SECONDS = 15.0
@@ -237,6 +245,7 @@ class ConnLimits:
         self.strikes = SlidingWindowLimiter(STRIKE_RULES)
         self.reports = SlidingWindowLimiter(REPORT_RULES)
         self.pings = SlidingWindowLimiter(PING_RULES)
+        self.activity = SlidingWindowLimiter(ACTIVITY_RULES)
 
 
 async def _handle_heartbeat_frame(
@@ -595,6 +604,19 @@ async def handle_frame(
         if command == "/next":
             await matchmaker.next_partner(ws)
 
+        elif command in SLASH_ACTIVITY_COMMANDS:
+            if limits.activity.check() > 0:
+                await ws.send_json(
+                    {
+                        "type": "system",
+                        "event": "rate_limited",
+                        "text": "Slow down before starting another activity.",
+                    }
+                )
+                return None
+            mode, action = SLASH_ACTIVITY_COMMANDS[command]
+            await matchmaker.handle_activity(ws, mode, action, {})
+
         elif command:
             try:
                 decision = await asyncio.to_thread(
@@ -647,6 +669,37 @@ async def handle_frame(
                         "id": frame.get("id") if isinstance(frame.get("id"), int) else None,
                     }
                 )
+
+    elif kind == "activity":
+        if limits.activity.check() > 0:
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "rate_limited",
+                    "text": "Slow down before making another move.",
+                }
+            )
+            return None
+        mode = frame.get("mode")
+        action = frame.get("action")
+        payload = frame.get("payload")
+        if payload is None:
+            payload = {}
+        if (
+            not isinstance(mode, str)
+            or mode not in ALLOWED_ACTIVITY_MODES
+            or not isinstance(action, str)
+            or not isinstance(payload, dict)
+        ):
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "error",
+                    "text": "That activity action could not be processed.",
+                }
+            )
+            return None
+        await matchmaker.handle_activity(ws, mode, action, payload)
 
     elif kind == "typing":
         await matchmaker.typing(ws)

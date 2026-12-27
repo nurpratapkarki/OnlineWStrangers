@@ -18,6 +18,7 @@ import {
   showTyping,
 } from './log.js';
 import { addMessage } from './messages.js';
+import { addGameLauncherCard, clearActivities, handleActivityFrame } from './activities.js';
 import { getReactions, REACTION_EMOJI, renderReactions } from './reactions.js';
 import { getPreferences } from './preferences.js';
 import { pullStats } from './stats.js';
@@ -67,6 +68,7 @@ function wsUrl() {
 function handleSystem(f) {
   switch (f.event) {
     case 'waiting':
+      clearActivities();
       clearLog();
       setPaired(false);
       setStatus('Looking for a stranger…', 'waiting');
@@ -74,14 +76,19 @@ function handleSystem(f) {
       break;
 
     case 'connected':
+      clearActivities();
       clearLog();
       setPaired(true);
       setStatus('Chatting with a stranger', 'connected');
       addNotice(f.text || 'You are now connected.');
       addMatchSummary(f.shared_interests, f.match_quality);
+      if (f.active_mode === 'play_a_game') {
+        addGameLauncherCard(send);
+      }
       break;
 
     case 'partner_left':
+      clearActivities();
       hideTyping();
       setPaired(false);
       setStatus('Stranger left. Press Next to find someone new.', 'left');
@@ -160,6 +167,8 @@ function handleFrame(f) {
     renderReactions(f.message_id, send);
   } else if (f.type === 'typing') {
     if (state.paired) showTyping();
+  } else if (f.type === 'activity') {
+    handleActivityFrame(f, send);
   } else if (f.type === 'system') {
     handleSystem(f);
   }
@@ -167,6 +176,7 @@ function handleFrame(f) {
 
 function onClosed(code) {
   clearHeartbeatWatchdog();
+  clearActivities();
   const kicked = code === 1008;
   const restricted = Boolean(state.restrictionMessage);
 

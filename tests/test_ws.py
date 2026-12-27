@@ -569,3 +569,81 @@ def test_reported_pair_does_not_rematch_after_reconnect(client, stack):
     b2.send_json(prefs)
     assert b2.receive_json()["event"] == "waiting"
     assert client.get("/api/stats").json()["waiting"] == 2
+
+
+def test_ws_slash_wyr_and_activity_vote_flow(client, stack):
+    a, b = pair(client, stack)
+    a.send_json({"type": "msg", "text": "/wyr"})
+
+    prompt_a = a.receive_json()
+    prompt_b = b.receive_json()
+    assert prompt_a["type"] == "activity"
+    assert prompt_a["mode"] == "wyr"
+    assert prompt_a["event"] == "prompt"
+    assert prompt_a == prompt_b
+
+    prompt_id = prompt_a["payload"]["prompt_id"]
+    a.send_json(
+        {
+            "type": "activity",
+            "mode": "wyr",
+            "action": "vote",
+            "payload": {"choice": "a", "prompt_id": prompt_id},
+        }
+    )
+    assert a.receive_json()["event"] == "voted"
+    assert b.receive_json()["event"] == "partner_voted"
+
+    b.send_json(
+        {
+            "type": "activity",
+            "mode": "wyr",
+            "action": "vote",
+            "payload": {"choice": "a", "prompt_id": prompt_id},
+        }
+    )
+    reveal_a = a.receive_json()
+    reveal_b = b.receive_json()
+    assert reveal_a["event"] == reveal_b["event"] == "reveal"
+    assert reveal_a["payload"]["matched"] is True
+
+
+def test_ws_speed_chat_auto_start_validation_and_rate_limit(client, stack):
+    prefs = {
+        "type": "prefs",
+        "interests": ["music"],
+        "mood": "speed_chat",
+        "language": "english",
+    }
+    a = stack.enter_context(client.websocket_connect("/ws"))
+    a.send_json(prefs)
+    assert a.receive_json()["event"] == "waiting"
+
+    b = stack.enter_context(client.websocket_connect("/ws"))
+    b.send_json(prefs)
+    b_connected = b.receive_json()
+    a_connected = a.receive_json()
+    assert b_connected["active_mode"] == a_connected["active_mode"] == "speed_chat"
+    assert b.receive_json()["event"] == "started"
+    assert a.receive_json()["event"] == "started"
+
+    # Invalid activity frame gets an error without disconnecting.
+    a.send_json({"type": "activity", "mode": "bogus", "action": "start"})
+    assert a.receive_json()["event"] == "error"
+
+    # Activity rate limit (12 / 10s) triggers rate_limited.
+    for _ in range(11):
+        a.send_json({"type": "activity", "mode": "wyr", "action": "start"})
+        assert a.receive_json()["event"] == "prompt"
+        assert b.receive_json()["event"] == "prompt"
+    a.send_json({"type": "activity", "mode": "wyr", "action": "start"})
+    assert a.receive_json()["event"] == "rate_limited"
+
+
+def test_activity_static_assets_are_served(client):
+    chat_html = client.get("/chat")
+    assert chat_html.status_code == 200
+    assert "/css/activities.css" in chat_html.text
+    assert 'id="activities-dialog"' in chat_html.text
+    assert client.get("/css/activities.css").status_code == 200
+    assert client.get("/js/activities.js").status_code == 200

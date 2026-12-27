@@ -1,4 +1,7 @@
 import {
+  activitiesButton,
+  activitiesCancelBtn,
+  activitiesDialog,
   exitBtn,
   form,
   input,
@@ -11,6 +14,7 @@ import {
   reportForm,
   reportSubmitBtn,
 } from './dom.js';
+import { clearActivities } from './activities.js';
 import { closePickers } from './reactions.js';
 import { armNext, clearReply, markFailed, resetNext } from './log.js';
 import { addMessage } from './messages.js';
@@ -21,6 +25,11 @@ import { state } from './state.js';
 import { cancelViewportFrame, initViewport } from './viewport.js';
 
 const TYPING_SEND_MS = 2000;
+const SLASH_ACTIVITIES = {
+  '/wyr': 'wyr',
+  '/trivia': 'trivia',
+  '/speed': 'speed_chat',
+};
 
 initViewport();
 
@@ -55,6 +64,22 @@ reportBtn.addEventListener('click', () => {
   if (state.paired) reportDialog.showModal();
 });
 
+if (activitiesButton && activitiesDialog) {
+  activitiesButton.addEventListener('click', () => {
+    if (state.paired) activitiesDialog.showModal();
+  });
+  activitiesCancelBtn?.addEventListener('click', () => activitiesDialog.close());
+  activitiesDialog.querySelectorAll('[data-activity-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.activityMode;
+      activitiesDialog.close();
+      if (state.paired && mode) {
+        send({ type: 'activity', mode, action: 'start' });
+      }
+    });
+  });
+}
+
 reportCancelBtn.addEventListener('click', () => reportDialog.close());
 
 reportForm.addEventListener('submit', (event) => {
@@ -81,6 +106,13 @@ form.addEventListener('submit', (e) => {
 
   if (text === '/exit') {
     exitChat();
+    return;
+  }
+
+  if (Object.hasOwn(SLASH_ACTIVITIES, text)) {
+    if (state.paired) {
+      send({ type: 'activity', mode: SLASH_ACTIVITIES[text], action: 'start' });
+    }
     return;
   }
 
@@ -136,5 +168,6 @@ window.addEventListener('pagehide', () => {
   clearTimeout(state.hideTimer);
   clearTimeout(state.confirmTimer);
   clearTimeout(state.heartbeatTimer);
+  clearActivities();
   cancelViewportFrame();
 });

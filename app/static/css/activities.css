@@ -1,0 +1,222 @@
+/* =========================================================
+   ACTIVITIES: SPEED CHAT, WOULD YOU RATHER, QUICK TRIVIA
+   Strict 2-color monochrome palette (--bg / --fg)
+   ========================================================= */
+
+.speed-timer {
+  flex: none;
+  padding: 3px 9px;
+  border: 1.5px solid var(--fg);
+  border-radius: 999px;
+  font: 700 12px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.speed-timer.warning {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+/* In-log activity cards */
+.activity-card {
+  align-self: center;
+  width: 100%;
+  max-width: 440px;
+  margin: 8px 0;
+  padding: 14px 16px;
+  border: 1.5px solid var(--fg);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 3px 3px 0 var(--fg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.activity-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 700 11px/1.2 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.activity-badge {
+  padding: 2px 7px;
+  border: 1.5px solid var(--fg);
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-card h3 {
+  margin: 0;
+  font: 600 16px/1.35 var(--serif);
+}
+
+.activity-note {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.76;
+  line-height: 1.45;
+}
+
+.activity-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.activity-choice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1.5px solid var(--fg);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 14px;
+  line-height: 1.35;
+  cursor: pointer;
+  box-shadow: 0 2px 0 var(--fg);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.activity-choice:hover:not(:disabled) {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+.activity-choice:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 0 0 var(--fg);
+}
+
+.activity-choice:disabled {
+  cursor: default;
+  box-shadow: none;
+  opacity: 0.72;
+}
+
+.activity-choice.selected {
+  background: var(--fg);
+  color: var(--bg);
+  opacity: 1;
+}
+
+.activity-choice.correct {
+  border-style: solid;
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+  opacity: 1;
+}
+
+.activity-choice-tag {
+  flex: none;
+  font: 700 11px/1.2 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.activity-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.activity-score {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1.5px dashed var(--fg);
+  font: 600 12.5px/1.3 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Activities launcher modal */
+.activities-dialog {
+  width: min(420px, calc(100% - 24px));
+  padding: 0;
+  border: 1.5px solid var(--fg);
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 6px 6px 0 var(--fg);
+}
+
+.activities-dialog::backdrop {
+  background: color-mix(in srgb, var(--fg) 35%, transparent);
+}
+
+.activities-dialog-inner {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.activities-dialog h2 {
+  margin: 0;
+  font: 400 22px/1.2 var(--serif);
+}
+
+.activities-intro {
+  margin: 0;
+  font-size: 13.5px;
+  opacity: 0.78;
+  line-height: 1.45;
+}
+
+.activities-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.activity-launch-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  border: 1.5px solid var(--fg);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+  box-shadow: 0 2px 0 var(--fg);
+}
+
+.activity-launch-btn:hover {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+.activity-launch-btn strong {
+  font-size: 14.5px;
+}
+
+.activity-launch-btn span {
+  font-size: 12.5px;
+  opacity: 0.78;
+}
+
+.activities-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}

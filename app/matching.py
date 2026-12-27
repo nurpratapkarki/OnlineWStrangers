@@ -28,6 +28,7 @@ MOODS = (
     "any",
     "casual",
     "vent",
+    "speed_chat",
     "language_practice",
     "study_buddy",
     "play_a_game",
