@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 from .config import ModerationConfig
 
@@ -61,5 +62,16 @@ class RetentionMixin:
             SET evidence_ciphertext = NULL
             WHERE created_at < ? AND preserved_at IS NULL AND evidence_ciphertext IS NOT NULL""",
             (now - 60 * 24 * 60 * 60,),
+        ).rowcount
+        today = datetime.fromtimestamp(now, tz=UTC).date()
+        device_cutoff = (today - timedelta(days=14)).strftime("%Y-%m-%d")
+        metrics_cutoff = (today - timedelta(days=90)).strftime("%Y-%m-%d")
+        deleted["daily_device_activity"] = db.execute(
+            "DELETE FROM daily_device_activity WHERE day < ?",
+            (device_cutoff,),
+        ).rowcount
+        deleted["daily_metrics"] = db.execute(
+            "DELETE FROM daily_metrics WHERE day < ?",
+            (metrics_cutoff,),
         ).rowcount
         return deleted

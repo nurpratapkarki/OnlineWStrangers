@@ -1,4 +1,5 @@
 import { preferencesButton, preferencesDialog } from './dom.js';
+import { renderLocalStatsStrip } from './local_stats.js';
 import { state } from './state.js';
 
 const STORAGE_KEY = 'match_preferences';
@@ -23,7 +24,14 @@ const LANGUAGE_LABELS = {
 
 let matchingOptions = null;
 let currentPreferences = { ...DEFAULT_PREFERENCES };
+let pendingRoomCode = null;
 let browserStorageAvailable = true;
+
+export function consumePendingRoomCode() {
+  const code = pendingRoomCode;
+  pendingRoomCode = null;
+  return code;
+}
 
 function isStringList(value) {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -105,6 +113,9 @@ export async function initPreferences({ onStart, onSave }) {
   const hint = document.getElementById('preferences-hint');
   const error = document.getElementById('preferences-error');
   const storageNote = document.getElementById('preferences-storage-note');
+  const localStatsEl = document.getElementById('preferences-local-stats');
+  const rematchCodeInput = document.getElementById('rematch-code-input');
+  const rematchJoinBtn = document.getElementById('rematch-join-button');
   const cancel = document.getElementById('preferences-cancel');
   const submit = document.getElementById('preferences-submit');
   let draftPreferences = { ...DEFAULT_PREFERENCES };
@@ -129,6 +140,7 @@ export async function initPreferences({ onStart, onSave }) {
         ? 'Changes apply to your current search.'
         : 'Your choices are saved in this browser and used for your next search.';
     error.hidden = true;
+    renderLocalStatsStrip(localStatsEl, { allowReset: true });
     preferencesDialog.showModal();
   }
 
@@ -210,9 +222,38 @@ export async function initPreferences({ onStart, onSave }) {
       draftPreferences.language = languageSelect.value;
     });
 
-    const requestedEvent = await resolveRequestedEvent();
+    const requestedRoom = new URLSearchParams(window.location.search).get('room');
+    const requestedEvent = requestedRoom ? null : await resolveRequestedEvent();
     submit.disabled = false;
-    if (requestedEvent) {
+
+    if (rematchJoinBtn && rematchCodeInput) {
+      rematchJoinBtn.addEventListener('click', () => {
+        const code = rematchCodeInput.value.trim();
+        if (!code) {
+          error.textContent = 'Enter a rematch code like XXXX-XXXX.';
+          error.hidden = false;
+          return;
+        }
+        error.hidden = true;
+        preferencesDialog.close();
+        if (!state.hasStarted) {
+          pendingRoomCode = code;
+          preferencesButton.hidden = false;
+          onStart();
+        } else if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify({ type: 'rematch', action: 'join', code }));
+        } else {
+          pendingRoomCode = code;
+          onStart();
+        }
+      });
+    }
+
+    if (requestedRoom && requestedRoom.trim()) {
+      pendingRoomCode = requestedRoom.trim();
+      preferencesButton.hidden = false;
+      onStart();
+    } else if (requestedEvent) {
       currentPreferences = {
         ...normalizePreferences(requestedEvent.preset),
         event_id: requestedEvent.id,

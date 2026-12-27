@@ -6,6 +6,7 @@ import {
   form,
   input,
   nextBtn,
+  rematchButton,
   replyCancel,
   reportBtn,
   reportCancelBtn,
@@ -15,6 +16,7 @@ import {
   reportSubmitBtn,
 } from './dom.js';
 import { clearActivities } from './activities.js';
+import { recordSentMessage } from './local_stats.js';
 import { closePickers } from './reactions.js';
 import { armNext, clearReply, markFailed, resetNext } from './log.js';
 import { addMessage } from './messages.js';
@@ -59,6 +61,14 @@ nextBtn.addEventListener('click', () => {
 });
 
 exitBtn.addEventListener('click', exitChat);
+
+if (rematchButton) {
+  rematchButton.addEventListener('click', () => {
+    if (state.paired) {
+      send({ type: 'rematch', action: 'request' });
+    }
+  });
+}
 
 reportBtn.addEventListener('click', () => {
   if (state.paired) reportDialog.showModal();
@@ -130,6 +140,7 @@ form.addEventListener('submit', (e) => {
     ...(replyTo ? { reply_to: replyTo } : {}),
   });
   addMessage(text, true, messageKeyId, replyTo, id, send);
+  if (sent) recordSentMessage();
   if (!sent) markFailed(id);
 
   clearReply();

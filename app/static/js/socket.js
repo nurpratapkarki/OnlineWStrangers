@@ -1,5 +1,6 @@
 import {
   exitBtn,
+  exitLocalStatsEl,
   input,
   nextBtn,
   reportDialog,
@@ -19,8 +20,16 @@ import {
 } from './log.js';
 import { addMessage } from './messages.js';
 import { addGameLauncherCard, clearActivities, handleActivityFrame } from './activities.js';
+import {
+  recordChatEnded,
+  recordChatStarted,
+  recordModerationWarning,
+  recordReceivedMessage,
+  renderLocalStatsStrip,
+} from './local_stats.js';
+import { clearRematchUI, handleRematchFrame } from './rematch.js';
 import { getReactions, REACTION_EMOJI, renderReactions } from './reactions.js';
-import { getPreferences } from './preferences.js';
+import { consumePendingRoomCode, getPreferences } from './preferences.js';
 import { pullStats } from './stats.js';
 import { state } from './state.js';
 
@@ -68,27 +77,47 @@ function wsUrl() {
 function handleSystem(f) {
   switch (f.event) {
     case 'waiting':
+      recordChatEnded();
       clearActivities();
+      clearRematchUI();
       clearLog();
       setPaired(false);
-      setStatus('Looking for a stranger…', 'waiting');
-      addWaitingCard();
+      if (f.rematch) {
+        setStatus('Waiting for your friend to join…', 'waiting');
+        addNotice(
+          f.code
+            ? `Rematch room ${f.code} — waiting for your friend to join.`
+            : (f.text || 'Waiting for your friend to join…'),
+        );
+      } else {
+        setStatus('Looking for a stranger…', 'waiting');
+        addWaitingCard();
+      }
       break;
 
     case 'connected':
       clearActivities();
+      clearRematchUI();
       clearLog();
       setPaired(true);
-      setStatus('Chatting with a stranger', 'connected');
+      recordChatStarted();
+      setStatus(
+        f.rematch ? 'Reconnected with your friend' : 'Chatting with a stranger',
+        'connected',
+      );
       addNotice(f.text || 'You are now connected.');
-      addMatchSummary(f.shared_interests, f.match_quality);
+      if (!f.rematch) {
+        addMatchSummary(f.shared_interests, f.match_quality);
+      }
       if (f.active_mode === 'play_a_game') {
         addGameLauncherCard(send);
       }
       break;
 
     case 'partner_left':
+      recordChatEnded();
       clearActivities();
+      clearRematchUI();
       hideTyping();
       setPaired(false);
       setStatus('Stranger left. Press Next to find someone new.', 'left');
@@ -102,6 +131,7 @@ function handleSystem(f) {
 
     case 'moderation_warning':
       if (!f.delivered) markFailed(f.id);
+      recordModerationWarning();
       addNotice(f.text || 'Please keep the chat respectful.');
       break;
 
@@ -118,6 +148,7 @@ function handleSystem(f) {
 
     case 'restricted':
       if (!f.delivered) markFailed(f.id);
+      recordModerationWarning();
       state.restrictionMessage = f.text || 'You are temporarily blocked from chatting.';
       break;
 
@@ -145,6 +176,7 @@ function handleFrame(f) {
 
   if (f.type === 'msg') {
     hideTyping();
+    recordReceivedMessage();
     addMessage(
       String(f.text ?? ''),
       false,
@@ -169,14 +201,19 @@ function handleFrame(f) {
     if (state.paired) showTyping();
   } else if (f.type === 'activity') {
     handleActivityFrame(f, send);
+  } else if (f.type === 'rematch') {
+    handleRematchFrame(f, send);
   } else if (f.type === 'system') {
     handleSystem(f);
   }
 }
 
 function onClosed(code) {
+  recordChatEnded();
   clearHeartbeatWatchdog();
   clearActivities();
+  clearRematchUI();
+  renderLocalStatsStrip(exitLocalStatsEl, { allowReset: true });
   const kicked = code === 1008;
   const restricted = Boolean(state.restrictionMessage);
 
@@ -242,7 +279,14 @@ export function connect() {
   sock.onopen = () => {
     if (sock !== state.ws) return;
     resetHeartbeatWatchdog(sock);
-    sock.send(JSON.stringify({ type: 'prefs', ...getPreferences() }));
+    const roomCode = consumePendingRoomCode();
+    sock.send(
+      JSON.stringify({
+        type: 'prefs',
+        ...getPreferences(),
+        ...(roomCode ? { room_code: roomCode } : {}),
+      }),
+    );
     nextBtn.disabled = false;
     exitBtn.disabled = false;
   };

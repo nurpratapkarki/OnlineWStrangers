@@ -28,6 +28,8 @@ from app.matching import (
     resolve_active_event,
     resolve_active_mode,
 )
+from app.metrics import MetricsCollector
+from app.rematch import RematchStore
 
 
 def _system(event: str, text: str) -> dict:
@@ -90,6 +92,9 @@ class RoomSession:
     had_moderation_warning: set[Any] = field(default_factory=set)
     activity: Any = None
     speed_chat: Any = None
+    rematch_votes: set[Any] = field(default_factory=set)
+    rematch_code: str | None = None
+    is_rematch: bool = False
 
     def partner_of(self, ws: Any) -> Any | None:
         if ws is self.ws_a:
@@ -116,6 +121,8 @@ class Matchmaker:
         matching_config: MatchingConfig = DEFAULT_MATCHING_CONFIG,
         eligibility_check: Callable[[Any], Awaitable[bool]] | None = None,
         activity_config: ActivityConfig = DEFAULT_ACTIVITY_CONFIG,
+        rematch_store: RematchStore | None = None,
+        metrics: MetricsCollector | None = None,
     ) -> None:
         self.waiting: deque[Any] = deque()
         self.sockets: set[Any] = set()
@@ -134,6 +141,8 @@ class Matchmaker:
         self._matching_engine = MatchingEngine(matching_config, clock)
         self._matching_config = matching_config
         self._eligibility_check = eligibility_check
+        self._rematch = rematch_store or RematchStore(clock=clock)
+        self._metrics = metrics
         self._activities = ActivityController(
             send=self._send,
             is_room_active=self._is_room_active,
@@ -197,6 +206,8 @@ class Matchmaker:
                 self._activities.cleanup_room(active_room)
                 active_room.cancel_timers()
                 self.rooms.pop(active_room.conversation_id, None)
+                if self._metrics is not None:
+                    self._metrics.record_chat_completed(active_room.message_count)
         return partner
 
     def _drop_from_queue(self, ws: Any) -> None:
@@ -265,7 +276,21 @@ class Matchmaker:
         reported_each_other = self._is_reported_pair(ws, candidate, now)
         return same_network or same_device or recent_partner or reported_each_other
 
-    async def _connect_pair(self, ws: Any, partner: Any, decision: MatchDecision) -> None:
+    async def _connect_pair(
+        self,
+        ws: Any,
+        partner: Any,
+        decision: MatchDecision,
+        *,
+        is_rematch: bool = False,
+    ) -> None:
+        now = self._clock()
+        if not is_rematch and self._metrics is not None:
+            for participant in (ws, partner):
+                queued_at = self._queued_at.get(participant)
+                wait = max(0.0, now - queued_at) if queued_at is not None else 0.0
+                self._metrics.record_match_wait(wait)
+
         self._drop_from_queue(ws)
         self._drop_from_queue(partner)
         self.partners[ws] = partner
@@ -274,32 +299,42 @@ class Matchmaker:
         prefs_a = self.preferences.get(ws, DEFAULT_PREFERENCES)
         prefs_b = self.preferences.get(partner, DEFAULT_PREFERENCES)
         active_mode = resolve_active_mode(prefs_a, prefs_b)
-        active_event = resolve_active_event(prefs_a, prefs_b)
+        active_event = None if is_rematch else resolve_active_event(prefs_a, prefs_b)
         room = RoomSession(
             conversation_id=conversation_id,
             ws_a=ws,
             ws_b=partner,
-            started_at=self._clock(),
+            started_at=now,
             active_mode=active_mode,
             shared_interests=decision.shared_interests,
             match_quality=decision.quality,
             event_id=active_event,
+            is_rematch=is_rematch,
         )
         self.rooms[conversation_id] = room
         self._room_by_ws[ws] = room
         self._room_by_ws[partner] = room
 
         connected: dict[str, Any] = {
-            **_system("connected", "You are now chatting with a stranger."),
+            **_system(
+                "connected",
+                (
+                    "You reconnected in your rematch room."
+                    if is_rematch
+                    else "You are now chatting with a stranger."
+                ),
+            ),
             "shared_interests": list(decision.shared_interests),
             "match_quality": decision.quality,
             "active_mode": active_mode,
         }
         if active_event is not None:
             connected["event_id"] = active_event
+        if is_rematch:
+            connected["rematch"] = True
         await self._send(ws, connected)
         await self._send(partner, connected)
-        if not decision.shared_interests:
+        if not is_rematch and not decision.shared_interests:
             icebreaker = _system("icebreaker", random.choice(ICEBREAKERS))
             await self._send(ws, icebreaker)
             await self._send(partner, icebreaker)
@@ -452,6 +487,7 @@ class Matchmaker:
         preferences: MatchingPreferences = DEFAULT_PREFERENCES,
         network_hash: str | None = None,
         device_hash: str | None = None,
+        room_code: str | None = None,
     ) -> None:
         if ws in self.sockets:
             return
@@ -459,7 +495,149 @@ class Matchmaker:
         self.preferences[ws] = preferences
         self.identities[ws] = (network_hash, device_hash)
         self._next_events[ws] = deque()
+        if room_code is not None:
+            await self.join_rematch(ws, room_code)
+            return
         await self._enqueue(ws)
+
+    def prune_rematch_codes(self) -> int:
+        return self._rematch.prune()
+
+    async def handle_rematch(
+        self,
+        ws: Any,
+        action: str,
+        code: str | None = None,
+    ) -> bool:
+        if ws not in self.sockets:
+            return False
+        if action == "join":
+            return await self.join_rematch(ws, code)
+
+        room = self._room_by_ws.get(ws)
+        partner = room.partner_of(ws) if room is not None else None
+        if room is None or partner is None:
+            await self._send(ws, NO_PARTNER)
+            return False
+
+        if action in {"request", "accept"}:
+            if room.rematch_code is not None:
+                invite = self._rematch.get(room.rematch_code)
+                if invite is not None:
+                    remaining = max(1, int(invite.expires_at - self._clock()))
+                    await self._send(
+                        ws,
+                        {
+                            "type": "rematch",
+                            "event": "created",
+                            "code": invite.code,
+                            "expires_in": remaining,
+                        },
+                    )
+                    return True
+
+            if ws in room.rematch_votes:
+                return True
+            room.rematch_votes.add(ws)
+
+            if partner not in room.rematch_votes:
+                await self._send(ws, {"type": "rematch", "event": "requested"})
+                await self._send(partner, {"type": "rematch", "event": "offered"})
+                return True
+
+            invite = self._rematch.create(room.conversation_id)
+            room.rematch_code = invite.code
+            created = {
+                "type": "rematch",
+                "event": "created",
+                "code": invite.code,
+                "expires_in": max(1, int(invite.expires_at - self._clock())),
+            }
+            await self._send(room.ws_a, created)
+            await self._send(room.ws_b, created)
+            return True
+
+        if action == "decline":
+            room.rematch_votes.clear()
+            return True
+
+        return False
+
+    async def join_rematch(self, ws: Any, raw_code: object) -> bool:
+        if ws not in self.sockets:
+            return False
+        now = self._clock()
+        self._prune_reported_pairs(now)
+        if not await self._is_eligible(ws):
+            await self.disconnect(ws)
+            return False
+
+        invite = self._rematch.get(raw_code)
+        if invite is None:
+            await self._send(
+                ws,
+                {
+                    "type": "rematch",
+                    "event": "error",
+                    "text": "That rematch code is invalid or expired.",
+                },
+            )
+            return False
+
+        if ws in self.waiting:
+            self._drop_from_queue(ws)
+        if ws in self.partners:
+            old_partner = self._unpair(ws)
+            if old_partner is not None:
+                await self._send(old_partner, PARTNER_LEFT)
+
+        waiting_ws = invite.waiting_ws
+        if waiting_ws is ws:
+            return True
+
+        if waiting_ws is not None:
+            if waiting_ws not in self.sockets or not await self._is_eligible(waiting_ws):
+                self._rematch.leave_waiting(waiting_ws)
+                if waiting_ws in self.sockets:
+                    await self.disconnect(waiting_ws)
+                waiting_ws = None
+
+        if waiting_ws is None:
+            self._rematch.set_waiting(invite.code, ws)
+            await self._send(
+                ws,
+                {
+                    **_system("waiting", "Waiting for your friend to join this rematch room..."),
+                    "rematch": True,
+                    "code": invite.code,
+                },
+            )
+            return True
+
+        _, dev_a = self.identities.get(ws, (None, None))
+        _, dev_b = self.identities.get(waiting_ws, (None, None))
+        same_device = dev_a is not None and dev_a == dev_b
+        if same_device or self._is_reported_pair(ws, waiting_ws, now):
+            await self._send(
+                ws,
+                {
+                    "type": "rematch",
+                    "event": "error",
+                    "text": "Unable to join that rematch room.",
+                },
+            )
+            return False
+
+        self._rematch.consume(invite.code)
+        decision = MatchDecision(
+            score=50,
+            shared_interests=(),
+            quality="great",
+            relaxation_stage="strict",
+            language_conflict=False,
+        )
+        await self._connect_pair(ws, waiting_ws, decision, is_rematch=True)
+        return True
 
     async def set_preferences(self, ws: Any, preferences: MatchingPreferences) -> None:
         if ws not in self.sockets:
@@ -475,6 +653,13 @@ class Matchmaker:
             key, ttl = self._reported_pair_key_and_ttl(reporter, reported)
             if ttl > 0:
                 self._reported_pairs[key] = max(self._reported_pairs.get(key, 0.0), now + ttl)
+            room = self._room_by_ws.get(reporter)
+            if room is not None:
+                self._rematch.revoke_for_conversation(room.conversation_id)
+                if room.rematch_code is not None:
+                    self._rematch.revoke_code(room.rematch_code)
+                    room.rematch_code = None
+                room.rematch_votes.clear()
 
     async def next_partner(self, ws: Any) -> None:
         if ws not in self.sockets:
@@ -493,6 +678,7 @@ class Matchmaker:
         if len(attempts) > self.NEXT_LIMIT:
             attempts.clear()
             self._drop_from_queue(ws)
+            self._rematch.leave_waiting(ws)
             partner = self._unpair(ws)
             if partner is not None:
                 await self._send(partner, PARTNER_LEFT)
@@ -502,6 +688,7 @@ class Matchmaker:
             return
 
         self._drop_from_queue(ws)
+        self._rematch.leave_waiting(ws)
         partner = self._unpair(ws)
         if partner is not None:
             await self._send(partner, PARTNER_LEFT)
@@ -513,6 +700,7 @@ class Matchmaker:
             return
         self.sockets.discard(ws)
         self._drop_from_queue(ws)
+        self._rematch.leave_waiting(ws)
         partner = self._unpair(ws)
         if partner is not None:
             await self._send(partner, PARTNER_LEFT)
@@ -645,6 +833,8 @@ class Matchmaker:
         self._prune(now)
         self._recent.append(now)
         self.messages_total += 1
+        if self._metrics is not None:
+            self._metrics.record_message_delivered()
 
     def event_counts(self) -> dict[str, dict[str, int]]:
         """Return live waiting and chatting counts grouped by event_id."""

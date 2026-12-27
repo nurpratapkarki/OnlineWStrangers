@@ -6,6 +6,7 @@ import {
   input,
   log,
   nextBtn,
+  rematchButton,
   reportBtn,
   reportDialog,
   replyAuthorEl,
@@ -196,6 +197,10 @@ export function setPaired(value) {
   state.paired = value;
   reportBtn.disabled = !value;
   if (activitiesButton) activitiesButton.disabled = !value;
+  if (rematchButton) {
+    rematchButton.disabled = !value;
+    if (!value) rematchButton.textContent = 'Keep in touch';
+  }
   if (!value) {
     reportSubmitBtn.disabled = false;
     if (reportDialog.open) reportDialog.close();

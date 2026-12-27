@@ -39,6 +39,7 @@
     </div>
     <div class="chat-actions">
       <button type="button" id="activities-button" class="btn quiet" disabled>Games</button>
+      <button type="button" id="rematch-button" class="btn quiet" disabled>Keep in touch</button>
       <button type="button" id="preferences-button" class="btn quiet" hidden>Preferences</button>
       <button type="button" id="report" class="btn quiet" disabled>Report</button>
       <button type="button" id="exit" class="btn quiet" disabled>
@@ -74,6 +75,7 @@
       <p class="exit-copy">
         Your chat transcript was not saved and the room has been cleared. Start a new conversation whenever you are ready, or return home.
       </p>
+      <div id="exit-local-stats" class="local-stats-strip" hidden></div>
     </div>
   </section>
 
@@ -176,6 +178,21 @@
 
     <p id="preferences-hint" class="preferences-hint" aria-live="polite"></p>
     <p id="preferences-error" class="preferences-error" role="alert" hidden></p>
+    <div id="preferences-local-stats" class="local-stats-strip" hidden></div>
+    <div class="rematch-join-row">
+      <label class="rematch-join-label" for="rematch-code-input">Have a rematch code?</label>
+      <div class="rematch-join-controls">
+        <input
+          id="rematch-code-input"
+          type="text"
+          maxlength="12"
+          placeholder="XXXX-XXXX"
+          autocomplete="off"
+          aria-label="Rematch code"
+        >
+        <button type="button" id="rematch-join-button" class="btn quiet">Join code</button>
+      </div>
+    </div>
     <div class="preferences-actions">
       <button type="button" id="preferences-cancel" class="btn quiet" hidden>Cancel</button>
       <button type="submit" id="preferences-submit" class="btn solid" disabled>Start chatting</button>

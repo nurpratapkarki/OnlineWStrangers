@@ -25,6 +25,8 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from app.metrics import query_engagement_summary
+
 SESSION_SECONDS = 8 * 60 * 60
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_FAILURE_LIMIT = 5
@@ -599,7 +601,9 @@ def _device_count_for_network(db: sqlite3.Connection, network_ip: str, since: fl
     )
 
 
-def _load_review_queue(now: float) -> tuple[list[sqlite3.Row], dict[str, int]]:
+def _load_review_queue(
+    now: float,
+) -> tuple[list[sqlite3.Row], dict[str, int], dict[str, object] | None]:
     with _read_moderation_db() as db:
         rows = db.execute(
             """SELECT r.report_id, r.created_at, r.category, r.status, r.priority,
@@ -619,7 +623,57 @@ def _load_review_queue(now: float) -> tuple[list[sqlite3.Row], dict[str, int]]:
             )
             for row in rows
         }
-    return rows, counts
+        metrics = query_engagement_summary(db, now=now, days=7)
+    return rows, counts, metrics
+
+
+def _render_metrics_card(metrics: dict[str, object] | None) -> str:
+    if metrics is None:
+        return ""
+    median_msgs = (
+        f"{metrics['median_messages_per_chat']:.1f}"
+        if metrics["median_messages_per_chat"] is not None
+        else "—"
+    )
+    pct_10 = (
+        f"{metrics['pct_chats_10_plus']:.1f}%"
+        if metrics["pct_chats_10_plus"] is not None
+        else "—"
+    )
+    wait_p50 = (
+        f"{metrics['wait_p50_seconds']:.1f}s"
+        if metrics["wait_p50_seconds"] is not None
+        else "—"
+    )
+    wait_p95 = (
+        f"{metrics['wait_p95_seconds']:.1f}s"
+        if metrics["wait_p95_seconds"] is not None
+        else "—"
+    )
+    report_rate = (
+        f"{metrics['report_rate_per_1k']:.2f}"
+        if metrics["report_rate_per_1k"] is not None
+        else "—"
+    )
+    returning = (
+        f"{metrics['returning_device_pct']:.1f}%"
+        if metrics["returning_device_pct"] is not None
+        else "—"
+    )
+    return (
+        '<section class="group">'
+        "<h2>Engagement &amp; Health (Last 7 Days)</h2>"
+        "<ul>"
+        f"<li><strong>Chats completed:</strong> {int(metrics['chats_completed'])} "
+        f"(10+ msgs: {pct_10}, median msgs/chat: {median_msgs})</li>"
+        f"<li><strong>Match wait time:</strong> p50 {wait_p50} · p95 {wait_p95}</li>"
+        f"<li><strong>Report rate:</strong> {report_rate} / 1,000 msgs "
+        f"({int(metrics['reports_recorded'])} reports / "
+        f"{int(metrics['messages_delivered'])} msgs)</li>"
+        f"<li><strong>Returning devices today (14d window):</strong> {returning} "
+        f"({int(metrics['active_devices_today'])} active hashed devices today)</li>"
+        "</ul></section>"
+    )
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -629,7 +683,7 @@ async def review_queue(request: Request) -> Response:
         return _redirect_to_login()
     logout_csrf = _logout_csrf_token(token)
     try:
-        rows, counts = await asyncio.to_thread(_load_review_queue, time.time())
+        rows, counts, metrics = await asyncio.to_thread(_load_review_queue, time.time())
     except RuntimeError:
         return _database_unavailable()
 
@@ -642,8 +696,10 @@ async def review_queue(request: Request) -> Response:
         f"<td>{'Yes' if row['low_trust'] else 'No'}</td></tr>"
         for row in rows
     )
+    metrics_html = _render_metrics_card(metrics)
     content = (
         "<h1>Review queue</h1><p>Needs-review reports and high-priority items appear first.</p>"
+        f"{metrics_html}"
         "<table><thead><tr><th>Report ID</th><th>Category</th><th>Status</th>"
         "<th>Priority</th><th>Trusted reporters (24h)</th><th>Received (UTC)</th>"
         f"<th>Low trust</th></tr></thead><tbody>{table_rows}</tbody></table>"

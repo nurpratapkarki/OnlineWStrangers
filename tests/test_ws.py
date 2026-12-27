@@ -684,3 +684,54 @@ def test_events_api_tracks_live_waiting_and_chatting_counts_and_pairs_event_user
     assert cricket_after["waiting"] == 0
     assert cricket_after["chatting"] == 2
     assert cricket_after["active"] == 2
+
+
+def test_ws_rematch_code_end_to_end_and_join_rate_limit(client, stack):
+    prefs = {"type": "prefs", "interests": ["music"], "mood": "casual", "language": "english"}
+    a1 = stack.enter_context(client.websocket_connect("/ws?device=rematch-user-alpha-01"))
+    a1.send_json(prefs)
+    assert a1.receive_json()["event"] == "waiting"
+
+    b1 = stack.enter_context(client.websocket_connect("/ws?device=rematch-user-beta-02"))
+    b1.send_json(prefs)
+    assert b1.receive_json()["event"] == "connected"
+    assert a1.receive_json()["event"] == "connected"
+
+    a1.send_json({"type": "rematch", "action": "request"})
+    assert a1.receive_json()["event"] == "requested"
+    assert b1.receive_json()["event"] == "offered"
+
+    b1.send_json({"type": "rematch", "action": "accept"})
+    created_a = a1.receive_json()
+    created_b = b1.receive_json()
+    assert created_a["event"] == created_b["event"] == "created"
+    code = created_a["code"]
+
+    a1.send_json({"type": "exit"})
+    assert b1.receive_json()["event"] == "partner_left"
+    b1.send_json({"type": "exit"})
+
+    # Reconnect via room_code in prefs frame.
+    a2 = stack.enter_context(client.websocket_connect("/ws?device=rematch-user-alpha-01"))
+    a2.send_json({"type": "prefs", "room_code": code})
+    waiting = a2.receive_json()
+    assert waiting["event"] == "waiting"
+    assert waiting["rematch"] is True
+
+    b2 = stack.enter_context(client.websocket_connect("/ws?device=rematch-user-beta-02"))
+    b2.send_json({"type": "prefs", "room_code": code})
+    assert b2.receive_json()["rematch"] is True
+    assert a2.receive_json()["rematch"] is True
+
+    # Brute-force rematch join attempts are rate-limited at 5 / 60s.
+    prober = stack.enter_context(client.websocket_connect("/ws?device=rematch-prober-03"))
+    prober.send_json({"type": "prefs"})
+    assert prober.receive_json()["event"] == "waiting"
+    for _ in range(5):
+        prober.send_json({"type": "rematch", "action": "join", "code": "AAAA-BBBB"})
+        assert "invalid or expired" in prober.receive_json()["text"].lower()
+    prober.send_json({"type": "rematch", "action": "join", "code": "AAAA-BBBB"})
+    assert "too many" in prober.receive_json()["text"].lower()
+
+    assert client.get("/js/rematch.js").status_code == 200
+    assert client.get("/js/local_stats.js").status_code == 200

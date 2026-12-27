@@ -24,6 +24,7 @@ from app.matching import (
     preferences_from_frame,
 )
 from app.matchmaker import Matchmaker
+from app.metrics import MetricsCollector
 from app.moderation import (
     ModerationConfig,
     ModerationDecision,
@@ -56,6 +57,9 @@ REPORT_RULES = ((3, 60.0),)
 PING_RULES = ((12, 60.0),)
 # In-room activity actions tolerated per 10 seconds per connection.
 ACTIVITY_RULES = ((12, 10.0),)
+# Rematch code join attempts tolerated per minute per connection.
+REMATCH_JOIN_RULES = ((5, 60.0),)
+METRICS_FLUSH_INTERVAL_SECONDS = 30.0
 ALLOWED_ACTIVITY_MODES = frozenset({"wyr", "trivia", "speed_chat"})
 SLASH_ACTIVITY_COMMANDS = {
     "/wyr": ("wyr", "start"),
@@ -96,26 +100,31 @@ def _is_allowed_ws_origin(ws: WebSocket) -> bool:
 
 async def _receive_initial_preferences(
     ws: WebSocket,
-) -> tuple[MatchingPreferences, str | None, asyncio.Task[str] | None]:
+) -> tuple[MatchingPreferences, str | None, str | None, asyncio.Task[str] | None]:
     """Wait briefly for the prefs-first protocol while retaining legacy clients."""
 
     pending_receive = asyncio.create_task(ws.receive_text())
     completed, _ = await asyncio.wait((pending_receive,), timeout=PREFERENCE_FRAME_TIMEOUT_SECONDS)
     if not completed:
-        return DEFAULT_PREFERENCES, None, pending_receive
+        return DEFAULT_PREFERENCES, None, None, pending_receive
     raw = pending_receive.result()
 
     try:
         frame = json.loads(raw)
     except (ValueError, TypeError):
-        return DEFAULT_PREFERENCES, raw, None
+        return DEFAULT_PREFERENCES, None, raw, None
     if isinstance(frame, dict) and frame.get("type") == "prefs":
+        raw_room_code = frame.get("room_code")
+        room_code = (
+            raw_room_code if isinstance(raw_room_code, str) and raw_room_code.strip() else None
+        )
         return (
             preferences_from_frame(frame, valid_event_ids=event_schedule.event_ids()),
+            room_code,
             None,
             None,
         )
-    return DEFAULT_PREFERENCES, raw, None
+    return DEFAULT_PREFERENCES, None, raw, None
 
 
 # --------------------------------------------------
@@ -134,12 +143,20 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         raise
 
     cleanup_task = asyncio.create_task(_periodic_retention_cleanup())
+    metrics_task = asyncio.create_task(_periodic_metrics_flush())
     try:
         yield
     finally:
         cleanup_task.cancel()
+        metrics_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await cleanup_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await metrics_task
+        try:
+            await asyncio.to_thread(metrics_collector.flush_to_store, moderation_store)
+        except ModerationStorageError:
+            logger.exception("Metrics flush failed during shutdown")
         if hasattr(moderation_store, "close"):
             await asyncio.to_thread(moderation_store.close)
 
@@ -147,10 +164,20 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
 async def _periodic_retention_cleanup() -> None:
     while True:
         await asyncio.sleep(60)
+        matchmaker.prune_rematch_codes()
         try:
             await asyncio.to_thread(moderation_store.cleanup_expired_data)
         except ModerationStorageError:
             logger.exception("Periodic moderation retention cleanup failed")
+
+
+async def _periodic_metrics_flush() -> None:
+    while True:
+        await asyncio.sleep(METRICS_FLUSH_INTERVAL_SECONDS)
+        try:
+            await asyncio.to_thread(metrics_collector.flush_to_store, moderation_store)
+        except ModerationStorageError:
+            logger.exception("Periodic metrics flush failed")
 
 
 app = FastAPI(lifespan=lifespan)
@@ -172,8 +199,9 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+metrics_collector = MetricsCollector()
 matching_config = MatchingConfig.from_environment(os.environ)
-matchmaker = Matchmaker(matching_config=matching_config)
+matchmaker = Matchmaker(matching_config=matching_config, metrics=metrics_collector)
 event_schedule = EventSchedule.from_environment(os.environ)
 moderation_config = ModerationConfig.from_environment(os.environ)
 moderation_store = ModerationStore(
@@ -260,6 +288,7 @@ class ConnLimits:
         self.reports = SlidingWindowLimiter(REPORT_RULES)
         self.pings = SlidingWindowLimiter(PING_RULES)
         self.activity = SlidingWindowLimiter(ACTIVITY_RULES)
+        self.rematch_joins = SlidingWindowLimiter(REMATCH_JOIN_RULES)
 
 
 async def _handle_heartbeat_frame(
@@ -569,6 +598,7 @@ async def handle_frame(
             return None
 
         matchmaker.mark_reported_pair(ws, partner)
+        metrics_collector.record_report()
         await ws.send_json(
             {
                 "type": "system",
@@ -718,6 +748,49 @@ async def handle_frame(
             return None
         await matchmaker.handle_activity(ws, mode, action, payload)
 
+    elif kind == "rematch":
+        action = frame.get("action")
+        code = frame.get("code")
+        if action == "join":
+            if limits.rematch_joins.check() > 0:
+                await ws.send_json(
+                    {
+                        "type": "rematch",
+                        "event": "error",
+                        "text": "Too many rematch attempts. Please wait a minute.",
+                    }
+                )
+                return None
+            if not isinstance(code, str):
+                await ws.send_json(
+                    {
+                        "type": "rematch",
+                        "event": "error",
+                        "text": "Enter a valid rematch code.",
+                    }
+                )
+                return None
+            await matchmaker.handle_rematch(ws, "join", code=code)
+        elif action in {"request", "accept", "decline"}:
+            if limits.activity.check() > 0:
+                await ws.send_json(
+                    {
+                        "type": "system",
+                        "event": "rate_limited",
+                        "text": "Slow down before trying that again.",
+                    }
+                )
+                return None
+            await matchmaker.handle_rematch(ws, action)
+        else:
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "error",
+                    "text": "That rematch action could not be processed.",
+                }
+            )
+
     elif kind == "typing":
         await matchmaker.typing(ws)
 
@@ -857,7 +930,9 @@ async def ws_endpoint(ws: WebSocket) -> None:
     pending_receive: asyncio.Task[str] | None = None
 
     try:
-        preferences, pending_raw, pending_receive = await _receive_initial_preferences(ws)
+        preferences, room_code, pending_raw, pending_receive = await _receive_initial_preferences(
+            ws
+        )
         try:
             existing_ban = await asyncio.to_thread(_moderation_engine().check_ban, ip, device_id)
         except ModerationStorageError:
@@ -870,11 +945,24 @@ async def ws_endpoint(ws: WebSocket) -> None:
             await ws.close(code=CLOSE_POLICY)
             return
 
+        hashed_device = device_key(device_id) if device_id else None
+        metrics_collector.record_device_seen(hashed_device)
+        if room_code is not None and limits.rematch_joins.check() > 0:
+            await ws.send_json(
+                {
+                    "type": "rematch",
+                    "event": "error",
+                    "text": "Too many rematch attempts. Please wait a minute.",
+                }
+            )
+            room_code = None
+
         await matchmaker.connect(
             ws,
             preferences=preferences,
             network_hash=ip_key(ip),
-            device_hash=device_key(device_id) if device_id else None,
+            device_hash=hashed_device,
+            room_code=room_code,
         )
         while True:
             if pending_raw is not None:

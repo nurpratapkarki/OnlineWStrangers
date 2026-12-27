@@ -46,6 +46,7 @@ def test_schema_v3_adds_identity_columns_without_losing_existing_rows(tmp_path):
             (4,),
             (5,),
             (6,),
+            (7,),
         ]
         assert db.execute(
             "SELECT id, reason, identity_kind, incident_id FROM moderation_bans"

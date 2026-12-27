@@ -1,4 +1,5 @@
 import { speedTimerEl } from './dom.js';
+import { recordChatEnded, recordGameResult } from './local_stats.js';
 import { addNotice, append, hideTyping, setPaired, setStatus } from './log.js';
 
 let speedInterval = null;
@@ -322,6 +323,7 @@ function handleTriviaEvent(event, payload, send) {
     const myScore = Number(payload.your_score) || 0;
     const theirScore = Number(payload.partner_score) || 0;
     if (payload.finished) {
+      recordGameResult(payload.winner === 'you');
       const summary = payload.winner === 'you'
         ? 'You won!'
         : payload.winner === 'stranger'
@@ -417,6 +419,7 @@ function handleSpeedChatEvent(event, payload, send) {
     }
     addNotice(payload.text || 'You both chose to keep chatting! The timer has been removed.');
   } else if (event === 'ended') {
+    recordChatEnded();
     stopSpeedTimer();
     if (activeSpeedVoteCard) {
       activeSpeedVoteCard.keepChoiceBtn.disabled = true;

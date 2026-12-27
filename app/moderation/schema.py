@@ -190,3 +190,29 @@ def initialize_schema(db: sqlite3.Connection, now: float) -> None:
             ON connection_events (identity_kind, ip, occurred_at)"""
         )
         db.execute("INSERT INTO schema_migrations VALUES (?, ?)", (6, now))
+
+    if db.execute("SELECT 1 FROM schema_migrations WHERE version = 7").fetchone() is None:
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS daily_metrics (
+                day TEXT PRIMARY KEY,
+                chats_completed INTEGER NOT NULL DEFAULT 0,
+                chats_10_plus INTEGER NOT NULL DEFAULT 0,
+                messages_delivered INTEGER NOT NULL DEFAULT 0,
+                reports_recorded INTEGER NOT NULL DEFAULT 0,
+                msg_buckets_json TEXT NOT NULL DEFAULT '{}',
+                wait_buckets_json TEXT NOT NULL DEFAULT '{}',
+                updated_at REAL NOT NULL
+            )"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS daily_device_activity (
+                day TEXT NOT NULL,
+                device_hash TEXT NOT NULL,
+                PRIMARY KEY (day, device_hash)
+            )"""
+        )
+        db.execute(
+            """CREATE INDEX IF NOT EXISTS daily_device_activity_day
+            ON daily_device_activity (day)"""
+        )
+        db.execute("INSERT INTO schema_migrations VALUES (?, ?)", (7, now))

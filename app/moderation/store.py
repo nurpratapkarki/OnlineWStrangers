@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from .audit import AuditMixin
 from .bans import BanMixin
@@ -134,3 +137,71 @@ class ModerationStore(
 
         with self._write() as db:
             initialize_schema(db, self.clock())
+
+    def record_metrics_batch(
+        self,
+        days: Mapping[str, Mapping[str, Any]],
+        devices: list[tuple[str, str]],
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Persist aggregate daily metrics and hashed daily device activity."""
+        timestamp = self.clock() if now is None else now
+        with self._write() as db:
+            for day, delta in days.items():
+                existing = db.execute(
+                    """SELECT chats_completed, chats_10_plus, messages_delivered,
+                              reports_recorded, msg_buckets_json, wait_buckets_json
+                    FROM daily_metrics WHERE day = ?""",
+                    (day,),
+                ).fetchone()
+                msg_buckets: Counter[str] = Counter()
+                wait_buckets: Counter[str] = Counter()
+                chats_completed = int(delta.get("chats_completed", 0))
+                chats_10_plus = int(delta.get("chats_10_plus", 0))
+                messages_delivered = int(delta.get("messages_delivered", 0))
+                reports_recorded = int(delta.get("reports_recorded", 0))
+                if existing is not None:
+                    chats_completed += int(existing["chats_completed"])
+                    chats_10_plus += int(existing["chats_10_plus"])
+                    messages_delivered += int(existing["messages_delivered"])
+                    reports_recorded += int(existing["reports_recorded"])
+                    try:
+                        msg_buckets.update(json.loads(existing["msg_buckets_json"] or "{}"))
+                    except ValueError:
+                        pass
+                    try:
+                        wait_buckets.update(json.loads(existing["wait_buckets_json"] or "{}"))
+                    except ValueError:
+                        pass
+                msg_buckets.update(delta.get("msg_buckets", {}))
+                wait_buckets.update(delta.get("wait_buckets", {}))
+                db.execute(
+                    """INSERT INTO daily_metrics (
+                        day, chats_completed, chats_10_plus, messages_delivered,
+                        reports_recorded, msg_buckets_json, wait_buckets_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(day) DO UPDATE SET
+                        chats_completed = excluded.chats_completed,
+                        chats_10_plus = excluded.chats_10_plus,
+                        messages_delivered = excluded.messages_delivered,
+                        reports_recorded = excluded.reports_recorded,
+                        msg_buckets_json = excluded.msg_buckets_json,
+                        wait_buckets_json = excluded.wait_buckets_json,
+                        updated_at = excluded.updated_at""",
+                    (
+                        day,
+                        chats_completed,
+                        chats_10_plus,
+                        messages_delivered,
+                        reports_recorded,
+                        json.dumps(dict(msg_buckets), separators=(",", ":")),
+                        json.dumps(dict(wait_buckets), separators=(",", ":")),
+                        timestamp,
+                    ),
+                )
+            if devices:
+                db.executemany(
+                    "INSERT OR IGNORE INTO daily_device_activity (day, device_hash) VALUES (?, ?)",
+                    devices,
+                )
