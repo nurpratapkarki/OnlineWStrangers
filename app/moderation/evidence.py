@@ -4,7 +4,7 @@ import binascii
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -31,7 +31,7 @@ def validate_evidence_key() -> None:
 
 
 def _utc_timestamp(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.fromtimestamp(timestamp, UTC).isoformat().replace("+00:00", "Z")
 
 
 def encrypt_reported_ip(raw_ip: str, captured_at: float) -> str:
@@ -39,9 +39,11 @@ def encrypt_reported_ip(raw_ip: str, captured_at: float) -> str:
         "reported_ip": canonicalize_ip(raw_ip),
         "captured_at": _utc_timestamp(captured_at),
     }
-    return _fernet().encrypt(
-        json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    ).decode("ascii")
+    return (
+        _fernet()
+        .encrypt(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        .decode("ascii")
+    )
 
 
 def decrypt_reported_ip(ciphertext: str) -> dict[str, str]:

@@ -47,12 +47,12 @@ def test_preferences_frame_filters_unknown_tags_deduplicates_and_limits():
 def test_invalid_preferences_frame_uses_neutral_defaults():
     assert preferences_from_frame(None) == DEFAULT_PREFERENCES
     assert (
-        preferences_from_frame({"type": "prefs", "interests": ["music", 7]})
+        preferences_from_frame({"type": "prefs", "interests": ["music", 7]}) == DEFAULT_PREFERENCES
+    )
+    assert (
+        preferences_from_frame({"type": "prefs", "interests": [], "mood": "flirting"})
         == DEFAULT_PREFERENCES
     )
-    assert preferences_from_frame(
-        {"type": "prefs", "interests": [], "mood": "flirting"}
-    ) == DEFAULT_PREFERENCES
 
 
 def test_matching_relaxes_by_the_longer_wait_and_allows_language_conflicts_last():
@@ -64,12 +64,15 @@ def test_matching_relaxes_by_the_longer_wait_and_allows_language_conflicts_last(
     assert engine.evaluate(language_conflict, english_user, 0, 3.99) is None
 
     now[0] = 4
-    assert engine.evaluate(
-        MatchingPreferences(interests=("music",)),
-        MatchingPreferences(interests=("music",)),
-        0,
-        4,
-    ).relaxation_stage == "relaxed"
+    assert (
+        engine.evaluate(
+            MatchingPreferences(interests=("music",)),
+            MatchingPreferences(interests=("music",)),
+            0,
+            4,
+        ).relaxation_stage
+        == "relaxed"
+    )
 
     now[0] = 10
     decision = engine.evaluate(language_conflict, english_user, 0, 9.99)

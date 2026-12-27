@@ -6,8 +6,9 @@ import math
 import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -28,8 +29,9 @@ from app.moderation import (
     ModerationStore,
     resolve_client_ip,
 )
-from app.moderation.ip import device_key, ip_key, validate_ban_secret
+from app.moderation.engine import clean_device_id
 from app.moderation.evidence import EvidenceKeyError, validate_evidence_key
+from app.moderation.ip import device_key, ip_key, validate_ban_secret
 from app.moderation.reports import REPORT_CATEGORIES
 from app.ratelimit import SlidingWindowLimiter
 
@@ -41,10 +43,13 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 INDEX_FILE = STATIC_DIR / "landing.html"
 CHAT_FILE = STATIC_DIR / "index.html"
+LEGAL_FILE = STATIC_DIR / "legal.html"
 
 # Rejected messages tolerated per minute before the socket is closed.
 STRIKE_RULES = ((5, 60.0),)
-PREFERENCE_FRAME_TIMEOUT_SECONDS = 0.1
+# Report submissions tolerated per minute per connection.
+REPORT_RULES = ((3, 60.0),)
+PREFERENCE_FRAME_TIMEOUT_SECONDS = 1.0
 
 CLOSE_NORMAL = 1000
 CLOSE_POLICY = 1008
@@ -53,15 +58,33 @@ CLOSE_TRY_AGAIN_LATER = 1013
 logger = logging.getLogger(__name__)
 
 
+def _allowed_ws_origins() -> frozenset[str]:
+    raw = os.environ.get("ONLINEWSTRANGERS_ALLOWED_ORIGINS", "")
+    return frozenset(item.strip().rstrip("/").casefold() for item in raw.split(",") if item.strip())
+
+
+def _is_allowed_ws_origin(ws: WebSocket) -> bool:
+    origin = ws.headers.get("origin")
+    if origin is None:
+        return True
+    parsed = urlsplit(origin.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return False
+    normalized = f"{parsed.scheme.casefold()}://{parsed.netloc.casefold()}"
+    allowed = _allowed_ws_origins()
+    if allowed:
+        return normalized in allowed
+    host = ws.headers.get("host", "").strip().casefold()
+    return bool(host) and parsed.netloc.casefold() == host
+
+
 async def _receive_initial_preferences(
     ws: WebSocket,
 ) -> tuple[MatchingPreferences, str | None, asyncio.Task[str] | None]:
     """Wait briefly for the prefs-first protocol while retaining legacy clients."""
 
     pending_receive = asyncio.create_task(ws.receive_text())
-    completed, _ = await asyncio.wait(
-        (pending_receive,), timeout=PREFERENCE_FRAME_TIMEOUT_SECONDS
-    )
+    completed, _ = await asyncio.wait((pending_receive,), timeout=PREFERENCE_FRAME_TIMEOUT_SECONDS)
     if not completed:
         return DEFAULT_PREFERENCES, None, pending_receive
     raw = pending_receive.result()
@@ -97,6 +120,8 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         cleanup_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await cleanup_task
+        if hasattr(moderation_store, "close"):
+            await asyncio.to_thread(moderation_store.close)
 
 
 async def _periodic_retention_cleanup() -> None:
@@ -110,6 +135,23 @@ async def _periodic_retention_cleanup() -> None:
 
 app = FastAPI(lifespan=lifespan)
 
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; "
+        "style-src 'self'; script-src 'self'; base-uri 'none'; "
+        "form-action 'self'; frame-ancestors 'none'",
+    )
+    return response
+
+
 matchmaker = Matchmaker()
 moderation_config = ModerationConfig.from_environment(os.environ)
 moderation_store = ModerationStore(
@@ -118,16 +160,21 @@ moderation_store = ModerationStore(
 )
 connections_by_ip: dict[str, set[WebSocket]] = {}
 identities_by_ws: dict[WebSocket, tuple[str, str | None]] = {}
+_engine_cache: tuple[object, ModerationEngine] | None = None
 
 
 def _moderation_engine() -> ModerationEngine:
-    """Build a lightweight engine around the current store.
+    """Return a cached engine bound to the current store instance.
 
-    Keeping this lookup dynamic retains test and deployment configurability when
-    the store is intentionally replaced during startup.
+    Keying on the store object avoids recompiling filter regexes on every frame
+    while still honoring test or startup replacements of `moderation_store`.
     """
 
-    return ModerationEngine(moderation_store)
+    global _engine_cache
+    store = moderation_store
+    if _engine_cache is None or _engine_cache[0] is not store:
+        _engine_cache = (store, ModerationEngine(store))
+    return _engine_cache[1]
 
 
 # --------------------------------------------------
@@ -143,6 +190,11 @@ async def index() -> FileResponse:
 @app.get("/chat", include_in_schema=False)
 async def chat() -> FileResponse:
     return FileResponse(CHAT_FILE)
+
+
+@app.get("/legal", include_in_schema=False)
+async def legal() -> FileResponse:
+    return FileResponse(LEGAL_FILE)
 
 
 @app.get("/api/stats")
@@ -175,6 +227,7 @@ class ConnLimits:
 
     def __init__(self) -> None:
         self.strikes = SlidingWindowLimiter(STRIKE_RULES)
+        self.reports = SlidingWindowLimiter(REPORT_RULES)
 
 
 def _restriction_text(retry_after: int) -> str:
@@ -229,7 +282,7 @@ async def _matchmaking_eligibility(ws: WebSocket) -> bool:
     if identity is None:
         return False
     try:
-        existing_ban = _moderation_engine().check_ban(*identity)
+        existing_ban = await asyncio.to_thread(_moderation_engine().check_ban, *identity)
     except ModerationStorageError:
         logger.exception("Moderation storage failed while checking queue eligibility")
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
@@ -314,7 +367,7 @@ async def handle_frame(
     kind = frame.get("type") if frame is not None else None
     if kind != "report":
         try:
-            existing_ban = _moderation_engine().check_ban(ip, device_id)
+            existing_ban = await asyncio.to_thread(_moderation_engine().check_ban, ip, device_id)
         except ModerationStorageError:
             logger.exception("Moderation storage failed while checking an active ban")
             await _send_temporary_failure(ws)
@@ -334,6 +387,15 @@ async def handle_frame(
         return None
 
     if kind == "report":
+        if limits.reports.check() > 0:
+            await ws.send_json(
+                {
+                    "type": "system",
+                    "event": "report_error",
+                    "text": "Please wait before submitting another report.",
+                }
+            )
+            return None
         category = frame.get("category")
         message_id = frame.get("message_id")
         if (
@@ -371,11 +433,7 @@ async def handle_frame(
 
         partner, conversation_id, snapshot = report_context
         reported_identity = identities_by_ws.get(partner)
-        if (
-            reported_identity is None
-            or not reporter_identity[1]
-            or not reported_identity[1]
-        ):
+        if reported_identity is None or not reporter_identity[1] or not reported_identity[1]:
             await ws.send_json(
                 {
                     "type": "system",
@@ -386,7 +444,8 @@ async def handle_frame(
             return None
 
         try:
-            moderation_store.record_report(
+            await asyncio.to_thread(
+                moderation_store.record_report,
                 conversation_id,
                 category,
                 reporter_identity[0],
@@ -466,7 +525,9 @@ async def handle_frame(
 
         elif command:
             try:
-                decision = _moderation_engine().evaluate_message(ip, text, device_id)
+                decision = await asyncio.to_thread(
+                    _moderation_engine().evaluate_message, ip, text, device_id
+                )
             except ModerationStorageError:
                 logger.exception("Moderation storage failed while evaluating a message")
                 await _send_temporary_failure(ws, frame)
@@ -564,11 +625,7 @@ async def _send_moderation_warning(
     else:
         text = (
             "Please keep messages respectful. "
-            + (
-                "This message was delivered. "
-                if delivered
-                else "This message was not delivered. "
-            )
+            + ("This message was delivered. " if delivered else "This message was not delivered. ")
             + "Further violations may temporarily block you from chatting."
         )
     await ws.send_json(
@@ -592,6 +649,17 @@ async def _send_moderation_warning(
 async def ws_endpoint(ws: WebSocket) -> None:
 
     await ws.accept()
+    if not _is_allowed_ws_origin(ws):
+        await ws.send_json(
+            {
+                "type": "system",
+                "event": "error",
+                "text": "Connection origin is not allowed.",
+            }
+        )
+        await ws.close(code=CLOSE_POLICY)
+        return
+
     client = ws.client
     if client is None:
         await ws.send_json(
@@ -624,10 +692,12 @@ async def ws_endpoint(ws: WebSocket) -> None:
         return
 
     # The browser sends its random device id as ?device=... when connecting.
-    device_id = ws.query_params.get("device")
+    device_id = clean_device_id(ws.query_params.get("device"))
 
     try:
-        connection_decision = _moderation_engine().check_connection(ip, device_id)
+        connection_decision = await asyncio.to_thread(
+            _moderation_engine().check_connection, ip, device_id
+        )
     except ModerationStorageError:
         logger.exception("Moderation storage failed while accepting a connection")
         await _send_temporary_failure(ws)
@@ -647,7 +717,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
     try:
         preferences, pending_raw, pending_receive = await _receive_initial_preferences(ws)
         try:
-            existing_ban = _moderation_engine().check_ban(ip, device_id)
+            existing_ban = await asyncio.to_thread(_moderation_engine().check_ban, ip, device_id)
         except ModerationStorageError:
             logger.exception("Moderation storage failed before queueing a connection")
             await _send_temporary_failure(ws)
@@ -693,9 +763,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
         if pending_receive is not None:
             if not pending_receive.done():
                 pending_receive.cancel()
-            with contextlib.suppress(
-                asyncio.CancelledError, RuntimeError, WebSocketDisconnect
-            ):
+            with contextlib.suppress(asyncio.CancelledError, RuntimeError, WebSocketDisconnect):
                 await pending_receive
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await matchmaker.disconnect(ws)
@@ -719,7 +787,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
 # /css/base.css -> static/css/base.css
 # /js/main.js   -> static/js/main.js
 #
-# The explicit "/" route above serves index.html.
+# The explicit "/" route above serves landing.html.
 
 app.mount(
     "/",

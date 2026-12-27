@@ -27,6 +27,7 @@ from app.moderation.privacy_filter import contains_sensitive_content
         "Coordinates: 27.7172, 85.3240",
         "My address is 221B Baker Street",
         "My passport number is AB1234567",
+        "Call me at nine eight four oh one two three",
         "My password is hunter2",
     ],
 )
@@ -40,6 +41,8 @@ def test_blocks_sensitive_content_and_common_obfuscations(text):
         "That match was fun, let's play again.",
         "I am 27 and live in Pokhara.",
         "I read 3 books last month.",
+        "Oh, 123456 is just a random score.",
+        "oh! 984123 is my high score.",
     ],
 )
 def test_allows_ordinary_chat_without_sensitive_identifiers(text):

@@ -19,9 +19,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "connections_by_ip", {})
     monkeypatch.setattr(main, "identities_by_ws", {})
     network_counter = iter(range(1, 1000))
-    monkeypatch.setattr(
-        main, "ip_key", lambda _ip: f"{next(network_counter):064x}"
-    )
+    monkeypatch.setattr(main, "ip_key", lambda _ip: f"{next(network_counter):064x}")
     # Context manager form keeps every connection on one event loop.
     # A real socket peer is always an IP address. The default TestClient peer
     # name is deliberately rejected by the production IP validator.
@@ -32,9 +30,8 @@ def client(monkeypatch, tmp_path):
 def test_app_startup_requires_ban_secret(monkeypatch):
     monkeypatch.delenv("BAN_SECRET", raising=False)
 
-    with pytest.raises(RuntimeError, match="Set the BAN_SECRET"):
-        with TestClient(main.app):
-            pass
+    with pytest.raises(RuntimeError, match="Set the BAN_SECRET"), TestClient(main.app):
+        pass
 
 
 def pair(client, stack):
@@ -187,9 +184,7 @@ def test_replies_cannot_target_another_chat_message_id(client, stack):
 
 def test_message_without_partner(client, stack):
     a = stack.enter_context(
-        client.websocket_connect(
-            "/ws?interests=cricket&mood=casual&language=english"
-        )
+        client.websocket_connect("/ws?interests=cricket&mood=casual&language=english")
     )
     assert a.receive_json()["event"] == "waiting"
     assert next(iter(main.matchmaker.preferences.values())) == DEFAULT_PREFERENCES
@@ -409,3 +404,75 @@ def test_moderation_storage_failure_fails_closed(client, monkeypatch):
         with pytest.raises(WebSocketDisconnect) as exc:
             socket.receive_json()
     assert exc.value.code == 1013
+
+
+def test_security_headers_and_legal_page(client):
+    for path in ("/", "/chat", "/legal", "/api/stats"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert "default-src 'self'" in response.headers["content-security-policy"]
+    legal = client.get("/legal")
+    assert "18+" in legal.text
+    assert "14 days" in legal.text
+    assert "30 days" in legal.text
+    assert "60 days" in legal.text
+
+
+def test_websocket_origin_validation(client, monkeypatch):
+    monkeypatch.delenv("ONLINEWSTRANGERS_ALLOWED_ORIGINS", raising=False)
+    with client.websocket_connect("/ws", headers={"origin": "https://evil.example"}) as rejected:
+        frame = rejected.receive_json()
+        assert frame["event"] == "error"
+        with pytest.raises(WebSocketDisconnect) as exc:
+            rejected.receive_json()
+    assert exc.value.code == 1008
+
+    with client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as allowed:
+        assert allowed.receive_json()["event"] == "waiting"
+
+
+def test_invalid_device_id_is_sanitized_before_matching_and_reporting(client, stack):
+    a = stack.enter_context(client.websocket_connect("/ws?device=short"))
+    a.send_json({"type": "prefs", "interests": ["cricket"], "mood": "casual"})
+    assert a.receive_json()["event"] == "waiting"
+    b = stack.enter_context(client.websocket_connect("/ws?device=valid-device-identifier-01"))
+    b.send_json({"type": "prefs", "interests": ["cricket"], "mood": "casual"})
+    assert b.receive_json()["event"] == "connected"
+    assert a.receive_json()["event"] == "connected"
+
+    a.send_json({"type": "report", "category": "spam"})
+    assert a.receive_json()["event"] == "report_error"
+
+
+def test_report_rate_limit_applies_per_connection(client, stack):
+    a = stack.enter_context(client.websocket_connect("/ws?device=reporter-device-identifier-99"))
+    a.send_json({"type": "prefs", "interests": ["cricket"], "mood": "casual"})
+    assert a.receive_json()["event"] == "waiting"
+    b = stack.enter_context(client.websocket_connect("/ws?device=reported-device-identifier-99"))
+    b.send_json({"type": "prefs", "interests": ["cricket"], "mood": "casual"})
+    assert b.receive_json()["event"] == "connected"
+    assert a.receive_json()["event"] == "connected"
+
+    for _ in range(3):
+        a.send_json({"type": "report", "category": "spam"})
+        assert a.receive_json()["event"] == "report_received"
+
+    a.send_json({"type": "report", "category": "spam"})
+    limited = a.receive_json()
+    assert limited["event"] == "report_error"
+    assert "wait" in limited["text"].lower()
+
+
+def test_moderation_engine_is_cached_per_store(client, monkeypatch, tmp_path):
+    first = main._moderation_engine()
+    second = main._moderation_engine()
+    assert first is second
+
+    replacement = ModerationStore(tmp_path / "other.sqlite3")
+    monkeypatch.setattr(main, "moderation_store", replacement)
+    assert main._moderation_engine() is not first
+    assert main._moderation_engine().store is replacement
+    replacement.close()

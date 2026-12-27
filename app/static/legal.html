@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#121211">
+<title>Terms, Privacy &amp; 18+ Notice — OnlineWStrangers</title>
+<link rel="stylesheet" href="/css/base.css">
+<link rel="stylesheet" href="/css/landing.css">
+<link rel="stylesheet" href="/css/responsive.css">
+</head>
+<body class="landing-body">
+  <div class="landing-shell">
+    <header class="landing-header">
+      <a href="/" class="brand-link" aria-label="OnlineWStrangers home">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+              <path d="M4 5h16v11H9l-5 4V5z"/>
+            </svg>
+          </span>
+          <span class="brand-name">OnlineW<em>Strangers</em></span>
+        </div>
+      </a>
+      <nav aria-label="Primary">
+        <a href="/" class="nav-link">Home</a>
+        <a href="/chat" class="btn solid nav-cta">Start Chat</a>
+      </nav>
+    </header>
+
+    <main class="landing-main legal-content">
+      <p class="eyebrow">Terms · Privacy · Safety</p>
+      <h1>Terms, Privacy &amp; 18+ Notice</h1>
+      <p class="hero-lead">
+        Plain-language summary of how OnlineWStrangers works, what data is processed for safety, and the rules for using the service.
+      </p>
+
+      <section class="legal-section">
+        <h2>18+ only &amp; acceptable use</h2>
+        <p>
+          OnlineWStrangers is intended for adults aged <strong>18 or older</strong>. Do not use this service to harass, threaten, scam, impersonate others, share illegal content, exploit minors, or spam users.
+        </p>
+        <p>
+          Conversations are text-only. Avoid sharing your name, phone number, email address, social handles, passwords, financial details, or exact location.
+        </p>
+      </section>
+
+      <section class="legal-section">
+        <h2>What is not saved</h2>
+        <p>
+          There are no user accounts and no chat history. Active chats, matching preferences, and live counts exist only in server memory and are cleared when a conversation or connection ends. Optional preference choices and a random device identifier may be stored in your browser.
+        </p>
+      </section>
+
+      <section class="legal-section">
+        <h2>What is stored for abuse enforcement &amp; retention</h2>
+        <ul>
+          <li><strong>Rate limits &amp; bans:</strong> Canonicalized network addresses (IPv4 or IPv6 /64) and random device identifiers are stored only as HMAC-SHA256 hashes alongside event timestamps, ban durations, and audit metadata.</li>
+          <li><strong>Duplicate detection:</strong> Uses SHA-256 fingerprints of normalized text, not full message content.</li>
+          <li><strong>Reports:</strong> While chatting, the server keeps only the last 20 delivered messages in memory. That snapshot is saved <em>only</em> if a user submits a report, and is automatically deleted after <strong>14 days</strong> unless explicitly preserved.</li>
+          <li><strong>Operational records:</strong> Rate events, violations, expired/revoked bans, and audit records are automatically pruned after <strong>30 days</strong>. Active bans remain until they expire or are revoked.</li>
+          <li><strong>Urgent safety reports:</strong> For <code>threats</code> and <code>minor_safety</code> reports, the reported user's IP and capture timestamp are encrypted with a separate key (<code>EVIDENCE_KEY</code>) and deleted after <strong>60 days</strong> unless preserved for review or legal compliance.</li>
+        </ul>
+      </section>
+
+      <section class="legal-section">
+        <h2>Moderation &amp; limitations</h2>
+        <p>
+          Before relay, an automated in-memory filter attempts to catch links, phone numbers, and structured personal information. It is best-effort and may miss obfuscated text or block harmless messages.
+        </p>
+        <p>
+          Because multiple people can share an IP address (for example behind mobile carrier NAT or shared Wi-Fi), automated limits start with warnings and escalating temporary bans. This service does <strong>not</strong> guarantee anonymity or confidentiality at the network, browser, hosting, or server-operator level.
+        </p>
+      </section>
+    </main>
+
+    <footer class="landing-footer">
+      <p><strong>OnlineW<em>Strangers</em></strong> · 18+ only · Ephemeral text chat.</p>
+      <a href="/chat" class="footer-link">Enter chat room →</a>
+    </footer>
+  </div>
+</body>
+</html>

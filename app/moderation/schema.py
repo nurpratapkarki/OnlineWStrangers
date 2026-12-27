@@ -76,37 +76,24 @@ def initialize_schema(db: sqlite3.Connection, now: float) -> None:
         db.execute("ALTER TABLE message_events ADD COLUMN fingerprint TEXT")
     # Do not use executescript here: sqlite3 implicitly commits
     # before it runs one, which would weaken migration atomicity.
-    for statement in """
-                CREATE INDEX IF NOT EXISTS message_events_ip_type_time
-                  ON message_events (ip, event_type, occurred_at);
-                CREATE INDEX IF NOT EXISTS message_events_ip_fingerprint_time
-                  ON message_events (ip, fingerprint, occurred_at);
-                CREATE INDEX IF NOT EXISTS message_events_time ON message_events (occurred_at);
-                CREATE TABLE IF NOT EXISTS connection_events (
-                  id INTEGER PRIMARY KEY, ip TEXT NOT NULL, event_type TEXT NOT NULL, occurred_at REAL NOT NULL);
-                CREATE INDEX IF NOT EXISTS connection_events_ip_type_time
-                  ON connection_events (ip, event_type, occurred_at);
-                CREATE INDEX IF NOT EXISTS connection_events_time ON connection_events (occurred_at);
-                CREATE TABLE IF NOT EXISTS moderation_violations (
-                  id INTEGER PRIMARY KEY, ip TEXT NOT NULL, event_type TEXT NOT NULL,
-                  reason TEXT NOT NULL, occurred_at REAL NOT NULL);
-                CREATE INDEX IF NOT EXISTS violations_ip_time ON moderation_violations (ip, occurred_at);
-                CREATE TABLE IF NOT EXISTS ip_moderation_state (
-                  ip TEXT PRIMARY KEY, cooldown_until REAL, updated_at REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS moderation_bans (
-                  id INTEGER PRIMARY KEY, ip TEXT NOT NULL, starts_at REAL NOT NULL, ends_at REAL,
-                  reason TEXT NOT NULL, source TEXT NOT NULL, created_at REAL NOT NULL,
-                  revoked_at REAL, expired_logged_at REAL);
-                CREATE INDEX IF NOT EXISTS bans_ip_active ON moderation_bans (ip, revoked_at, ends_at);
-                CREATE TABLE IF NOT EXISTS moderation_audit_events (
-                  event_id TEXT PRIMARY KEY, ip TEXT NOT NULL, event_type TEXT NOT NULL,
-                  reason TEXT NOT NULL, occurred_at REAL NOT NULL, duration REAL,
-                  source TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}');
-                CREATE INDEX IF NOT EXISTS audit_ip_time ON moderation_audit_events (ip, occurred_at);
-                CREATE INDEX IF NOT EXISTS audit_time ON moderation_audit_events (occurred_at);
-                CREATE TABLE IF NOT EXISTS suspicion_scores (
-                  ip TEXT PRIMARY KEY, score REAL NOT NULL, updated_at REAL NOT NULL);
-            """.split(";"):
+    for statement in [
+        "\n                CREATE INDEX IF NOT EXISTS message_events_ip_type_time\n                  ON message_events (ip, event_type, occurred_at)",
+        "\n                CREATE INDEX IF NOT EXISTS message_events_ip_fingerprint_time\n                  ON message_events (ip, fingerprint, occurred_at)",
+        "\n                CREATE INDEX IF NOT EXISTS message_events_time ON message_events (occurred_at)",
+        "\n                CREATE TABLE IF NOT EXISTS connection_events (\n                  id INTEGER PRIMARY KEY, ip TEXT NOT NULL, event_type TEXT NOT NULL, occurred_at REAL NOT NULL)",
+        "\n                CREATE INDEX IF NOT EXISTS connection_events_ip_type_time\n                  ON connection_events (ip, event_type, occurred_at)",
+        "\n                CREATE INDEX IF NOT EXISTS connection_events_time ON connection_events (occurred_at)",
+        "\n                CREATE TABLE IF NOT EXISTS moderation_violations (\n                  id INTEGER PRIMARY KEY, ip TEXT NOT NULL, event_type TEXT NOT NULL,\n                  reason TEXT NOT NULL, occurred_at REAL NOT NULL)",
+        "\n                CREATE INDEX IF NOT EXISTS violations_ip_time ON moderation_violations (ip, occurred_at)",
+        "\n                CREATE TABLE IF NOT EXISTS ip_moderation_state (\n                  ip TEXT PRIMARY KEY, cooldown_until REAL, updated_at REAL NOT NULL)",
+        "\n                CREATE TABLE IF NOT EXISTS moderation_bans (\n                  id INTEGER PRIMARY KEY, ip TEXT NOT NULL, starts_at REAL NOT NULL, ends_at REAL,\n                  reason TEXT NOT NULL, source TEXT NOT NULL, created_at REAL NOT NULL,\n                  revoked_at REAL, expired_logged_at REAL)",
+        "\n                CREATE INDEX IF NOT EXISTS bans_ip_active ON moderation_bans (ip, revoked_at, ends_at)",
+        "\n                CREATE TABLE IF NOT EXISTS moderation_audit_events (\n                  event_id TEXT PRIMARY KEY, ip TEXT NOT NULL, event_type TEXT NOT NULL,\n                  reason TEXT NOT NULL, occurred_at REAL NOT NULL, duration REAL,\n                  source TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}')",
+        "\n                CREATE INDEX IF NOT EXISTS audit_ip_time ON moderation_audit_events (ip, occurred_at)",
+        "\n                CREATE INDEX IF NOT EXISTS audit_time ON moderation_audit_events (occurred_at)",
+        "\n                CREATE TABLE IF NOT EXISTS suspicion_scores (\n                  ip TEXT PRIMARY KEY, score REAL NOT NULL, updated_at REAL NOT NULL)",
+        "\n            ",
+    ]:
         if statement.strip():
             db.execute(statement)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?, ?)", (1, now))
@@ -137,8 +124,7 @@ def initialize_schema(db: sqlite3.Connection, now: float) -> None:
             columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
             if "identity_kind" not in columns:
                 db.execute(
-                    f"ALTER TABLE {table} "
-                    "ADD COLUMN identity_kind TEXT NOT NULL DEFAULT 'network'"
+                    f"ALTER TABLE {table} ADD COLUMN identity_kind TEXT NOT NULL DEFAULT 'network'"
                 )
             if "incident_id" not in columns:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN incident_id TEXT")

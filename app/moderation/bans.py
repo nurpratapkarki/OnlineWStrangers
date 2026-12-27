@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import Callable
+from collections.abc import Callable
 
 from .config import ModerationConfig
 from .ip import device_key
@@ -33,8 +33,19 @@ class BanMixin:
                 incident_id=row["incident_id"],
             )
 
-    def _active_ban_until(self, db: sqlite3.Connection, ip: str, now: float) -> float | None:
-        self._expire_bans(db, ip, now)
+    def _has_unlogged_expired_ban(self, db: sqlite3.Connection, ip: str, now: float) -> bool:
+        return (
+            db.execute(
+                """SELECT 1 FROM moderation_bans
+                WHERE ip = ? AND revoked_at IS NULL AND ends_at IS NOT NULL
+                  AND ends_at <= ? AND expired_logged_at IS NULL
+                LIMIT 1""",
+                (ip, now),
+            ).fetchone()
+            is not None
+        )
+
+    def _query_active_ban_until(self, db: sqlite3.Connection, ip: str, now: float) -> float | None:
         row = db.execute(
             """SELECT SUM(CASE WHEN ends_at IS NULL THEN 1 ELSE 0 END) AS permanent_count,
             MAX(ends_at) AS latest_end FROM moderation_bans
@@ -53,9 +64,22 @@ class BanMixin:
             active = max(active or 0.0, float(legacy["banned_until"]))
         return active
 
+    def _active_ban_until(self, db: sqlite3.Connection, ip: str, now: float) -> float | None:
+        self._expire_bans(db, ip, now)
+        return self._query_active_ban_until(db, ip, now)
+
+    def _read_active_ban_until(self, ip: str, now: float) -> tuple[float | None, bool]:
+        with self._connection() as db:
+            needs_expire = self._has_unlogged_expired_ban(db, ip, now)
+            active = self._query_active_ban_until(db, ip, now)
+        return active, needs_expire
+
     def active_ban_until(self, ip: str) -> float | None:
         ip = self._canonical_ip(ip)
         now = self.clock()
+        active, needs_expire = self._read_active_ban_until(ip, now)
+        if not needs_expire:
+            return active
         with self._write() as db:
             return self._active_ban_until(db, ip, now)
 
@@ -63,10 +87,27 @@ class BanMixin:
         self, ip: str, device_id: str, whole_home: bool = True
     ) -> float | None:
         """Check the device and (optionally) the home network; longest ban wins."""
-        results = [self.active_ban_until(device_key(device_id))]
+        now = self.clock()
+        keys = [device_key(device_id)]
         if whole_home:
-            results.append(self.active_ban_until(ip))
-        results = [r for r in results if r is not None]
+            keys.append(self._canonical_ip(ip))
+
+        results: list[float] = []
+        to_expire: list[str] = []
+        with self._connection() as db:
+            for key in keys:
+                if self._has_unlogged_expired_ban(db, key, now):
+                    to_expire.append(key)
+                active = self._query_active_ban_until(db, key, now)
+                if active is not None:
+                    results.append(active)
+        if to_expire:
+            with self._write() as db:
+                results = []
+                for key in keys:
+                    active = self._active_ban_until(db, key, now)
+                    if active is not None:
+                        results.append(active)
         return max(results) if results else None
 
     def _ban_duration(self, count: int) -> float | None:

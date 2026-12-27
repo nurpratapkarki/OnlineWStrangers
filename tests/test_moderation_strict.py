@@ -217,3 +217,15 @@ def test_rollback_and_retention_do_not_remove_an_active_ban(tmp_path, monkeypatc
     deleted = store.cleanup_expired_data()
     assert deleted["message_events"] == 1
     assert store.active_ban_until("192.0.2.80") == 1_100
+
+
+def test_concurrent_readonly_ban_checks_and_close(tmp_path):
+    store = ModerationStore(tmp_path / "bans.sqlite3")
+    store.manual_ban("192.0.2.42", "test", duration=600)
+
+    def check(_: int) -> bool:
+        return store.active_ban_until("192.0.2.42") is not None
+
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        assert all(workers.map(check, range(24)))
+    store.close()

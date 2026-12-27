@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import uuid
-from collections.abc import Mapping, Sequence
-from typing import Callable
+from collections.abc import Callable, Mapping, Sequence
 
 from .config import ModerationConfig
 from .evidence import encrypt_reported_ip
@@ -115,7 +113,7 @@ class ReportingMixin:
         if not isinstance(conversation_id, str) or not conversation_id:
             raise ValueError("invalid conversation id")
         if not isinstance(snapshot, Sequence) or isinstance(snapshot, (str, bytes)):
-            raise ValueError("invalid report snapshot")
+            raise ValueError("invalid report snapshot")  # noqa: TRY004
         if len(snapshot) > 20:
             raise ValueError("report snapshot exceeds 20 messages")
 
@@ -127,9 +125,7 @@ class ReportingMixin:
                 or not isinstance(message.get("text"), str)
             ):
                 raise ValueError("invalid report snapshot message")
-            safe_snapshot.append(
-                {"sender": message["sender"], "text": message["text"]}
-            )
+            safe_snapshot.append({"sender": message["sender"], "text": message["text"]})
 
         reporter_network = self._canonical_ip(reporter_ip)
         reported_network = self._canonical_ip(reported_ip)

@@ -26,9 +26,7 @@ async def connect(mm, ws):
     identity = f"{id(ws):064x}"
     await mm.connect(
         ws,
-        preferences=MatchingPreferences(
-            interests=("cricket",), mood="casual", language="english"
-        ),
+        preferences=MatchingPreferences(interests=("cricket",), mood="casual", language="english"),
         network_hash=identity,
         device_hash=identity,
     )
@@ -263,9 +261,7 @@ def test_undelivered_messages_are_not_counted():
 
 def test_same_network_or_device_is_never_paired():
     async def scenario():
-        preferences = MatchingPreferences(
-            interests=("cricket",), mood="casual", language="english"
-        )
+        preferences = MatchingPreferences(interests=("cricket",), mood="casual", language="english")
         for network_hash, device_hash in (
             ("same-network", "device-a"),
             ("network-b", "same-device"),
@@ -280,12 +276,8 @@ def test_same_network_or_device_is_never_paired():
             await mm.connect(
                 b,
                 preferences=preferences,
-                network_hash=(
-                    network_hash if network_hash == "same-network" else "network-c"
-                ),
-                device_hash=(
-                    device_hash if device_hash == "same-device" else "device-b"
-                ),
+                network_hash=(network_hash if network_hash == "same-network" else "network-c"),
+                device_hash=(device_hash if device_hash == "same-device" else "device-b"),
             )
             assert mm.partner_of(a) is None
             assert mm.partner_of(b) is None

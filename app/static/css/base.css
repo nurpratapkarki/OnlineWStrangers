@@ -7,7 +7,7 @@
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  /* Updated by visualViewport in app.js on mobile browsers */
+  /* Updated by visualViewport in viewport.js on mobile browsers */
   --app-height: 100dvh;
   --app-top: 0px;
 }

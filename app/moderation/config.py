@@ -62,7 +62,7 @@ class ModerationConfig:
     trusted_proxy_networks: tuple[str, ...] = ()
 
     @classmethod
-    def from_environment(cls, environ: Mapping[str, str]) -> "ModerationConfig":
+    def from_environment(cls, environ: Mapping[str, str]) -> ModerationConfig:
         """Read deployment-safe settings; malformed numeric values use defaults."""
 
         def terms(name: str, default: tuple[str, ...]) -> tuple[str, ...]:

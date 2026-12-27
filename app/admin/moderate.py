@@ -10,15 +10,14 @@ import sqlite3
 import sys
 import time
 import uuid
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterator, Sequence
 
 from app.moderation import ModerationStore
 from app.moderation.evidence import EvidenceKeyError, export_preserved_report
 from app.moderation.store import ModerationStorageError
-
 
 _REPORT_ID_RE = re.compile(r"[0-9a-f]{32}")
 _DURATIONS = {"10m": 10 * 60, "3d": 3 * 24 * 60 * 60, "14d": 14 * 24 * 60 * 60}
@@ -40,12 +39,10 @@ def _read_database() -> Iterator[sqlite3.Connection]:
         db.close()
 
 
-def _utc(timestamp: float | int | None) -> str:
+def _utc(timestamp: float | None) -> str:
     if timestamp is None:
         return "—"
-    return datetime.fromtimestamp(float(timestamp), timezone.utc).strftime(
-        "%Y-%m-%d %H:%M:%S UTC"
-    )
+    return datetime.fromtimestamp(float(timestamp), UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def _short_hash(value: str) -> str:
@@ -92,7 +89,9 @@ def _list_reports() -> None:
     if not rows:
         print("No reports.")
         return
-    print("REPORT ID                         RECEIVED (UTC)         CATEGORY          STATUS       PRIORITY  LOW TRUST")
+    print(
+        "REPORT ID                         RECEIVED (UTC)         CATEGORY          STATUS       PRIORITY  LOW TRUST"
+    )
     for row in rows:
         print(
             f"{row['report_id']}  {_utc(row['created_at']):22} "
@@ -116,9 +115,7 @@ def _show_report(report_id: str) -> None:
             WHERE report_id = ? AND role = 'reported' ORDER BY identity_kind""",
             (report_id,),
         ).fetchall()
-        device_row = next(
-            (row for row in identities if row["identity_kind"] == "device"), None
-        )
+        device_row = next((row for row in identities if row["identity_kind"] == "device"), None)
         reporter_count = 0
         if device_row is not None:
             reporter_count = int(
@@ -203,10 +200,7 @@ def _print_incidents(rows: Sequence[sqlite3.Row], *, is_ban: bool) -> None:
                 f"ends {_utc(row['ends_at'])}; revoked {_utc(row['revoked_at'])})"
             )
         else:
-            details = (
-                f"{row['event_type']}: {row['reason']} "
-                f"({_utc(row['occurred_at'])})"
-            )
+            details = f"{row['event_type']}: {row['reason']} ({_utc(row['occurred_at'])})"
         print(f"  Incident {incident_id}: {identity} — {details}")
 
 
@@ -267,9 +261,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     unban = commands.add_parser("unban", help="Revoke report-linked bans.")
     unban.add_argument("report_id")
-    unban.add_argument(
-        "--identity", choices=("network", "device", "both"), default="both"
-    )
+    unban.add_argument("--identity", choices=("network", "device", "both"), default="both")
     unban.add_argument("--reason", default="manual unban from report")
 
     dismiss = commands.add_parser("dismiss", help="Dismiss a report.")
@@ -296,8 +288,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         action = f"show report {args.report_id}"
     elif args.command == "ban":
         action = (
-            f"ban report {args.report_id} ({args.identity}, {args.duration}; "
-            f"reason: {args.reason})"
+            f"ban report {args.report_id} ({args.identity}, {args.duration}; reason: {args.reason})"
         )
     elif args.command == "unban":
         action = f"unban report {args.report_id} ({args.identity}; reason: {args.reason})"
@@ -330,9 +321,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             preserved_at = store.preserve_report(args.report_id, args.reason)
             print(f"Preserved report {args.report_id} at {_utc(preserved_at)}.")
         else:
-            written = export_preserved_report(
-                _database_path(), args.report_id, output_path
-            )
+            written = export_preserved_report(_database_path(), args.report_id, output_path)
             print(f"Evidence exported to {written}")
     except (
         EvidenceKeyError,

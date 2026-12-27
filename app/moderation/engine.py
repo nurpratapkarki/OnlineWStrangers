@@ -11,12 +11,15 @@ from .store import ModerationStore
 _DEVICE_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 
 
-def _clean_device_id(device_id: str | None) -> str | None:
+def clean_device_id(device_id: str | None) -> str | None:
     """Accept only a sane-looking id. Anything else is treated as 'no device'."""
 
     if isinstance(device_id, str) and _DEVICE_ID_RE.fullmatch(device_id):
         return device_id
     return None
+
+
+_clean_device_id = clean_device_id
 
 
 class ModerationEngine:

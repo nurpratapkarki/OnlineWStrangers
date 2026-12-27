@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from collections.abc import Sequence
-from typing import Callable
+from collections.abc import Callable, Sequence
 
 from .config import ModerationConfig
 from .filtering import _fingerprint
@@ -223,9 +222,7 @@ class RateLimitMixin:
             self._maybe_cleanup(db, now)
             return 0.0
 
-    def check_connection(
-        self, ip: str, device_id: str | None = None
-    ) -> RateLimitResult:
+    def check_connection(self, ip: str, device_id: str | None = None) -> RateLimitResult:
         """Persistently rate-limit WebSocket/session creation."""
 
         ip = self._canonical_ip(ip)

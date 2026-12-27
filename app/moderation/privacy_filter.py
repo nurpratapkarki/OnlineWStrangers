@@ -10,7 +10,6 @@ from .filtering import _HOMOGLYPHS
 
 _NUMBER_WORDS = {
     "zero": "0",
-    "oh": "0",
     "one": "1",
     "two": "2",
     "three": "3",
@@ -69,9 +68,9 @@ _NUMBER_WORDS = {
     "नौ": "9",
 }
 _NUMBER_WORD_PATTERN = re.compile(
-    r"(?<!\w)(?:" + "|".join(
-        re.escape(word) for word in sorted(_NUMBER_WORDS, key=len, reverse=True)
-    ) + r")(?!\w)",
+    r"(?<!\w)(?:"
+    + "|".join(re.escape(word) for word in sorted(_NUMBER_WORDS, key=len, reverse=True))
+    + r")(?!\w)",
     re.IGNORECASE,
 )
 _SEPARATED_LETTERS = re.compile(
@@ -142,7 +141,7 @@ _SOCIAL_HANDLE_PATTERN = re.compile(
 )
 _PHONE_PATTERN = re.compile(r"(?<!\w)\+?\d(?:[\W_]{0,6}\d){6,18}(?!\w)")
 _IPV4_PATTERN = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
-_IPV6_PATTERN = re.compile(r"(?<![\w:])(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]{2,}(?![\w:])", re.I)
+_IPV6_PATTERN = re.compile(r"(?<![\w:])(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]{2,}(?![\w:])", re.IGNORECASE)
 # Real coordinates have decimals, so "8/10" or "1, 2" no longer match.
 _COORDINATE_PATTERN = re.compile(
     r"(?<!\w)[+-]?(?:90|[0-8]?\d)\.\d{3,}\s*[,;/]\s*"
@@ -186,9 +185,7 @@ def _decode_and_normalize(text: str) -> str:
     for _ in range(3):
         decoded = unquote(html.unescape(normalized))
         normalized = unicodedata.normalize("NFKC", decoded).casefold().translate(_HOMOGLYPHS)
-        normalized = "".join(
-            char for char in normalized if unicodedata.category(char) != "Cf"
-        )
+        normalized = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
         normalized = normalized.replace("。", ".").replace("｡", ".")
         if decoded == normalized:
             break
@@ -196,26 +193,20 @@ def _decode_and_normalize(text: str) -> str:
 
 
 def _normalize_links(text: str) -> str:
-    normalized = _SEPARATED_LETTERS.sub(
-        lambda match: re.sub(r"[\W_]+", "", match.group()), text
-    )
+    normalized = _SEPARATED_LETTERS.sub(lambda match: re.sub(r"[\W_]+", "", match.group()), text)
     normalized = _SPACED_SCHEME.sub(
         lambda match: "https://" if match.group(1) else "http://",
         normalized,
     )
     normalized = _SPOKEN_SCHEME.sub(r"\1://", normalized)
-    normalized = _HXXP_SCHEME.sub(
-        lambda match: "https" if match.group(1) else "http", normalized
-    )
+    normalized = _HXXP_SCHEME.sub(lambda match: "https" if match.group(1) else "http", normalized)
     normalized = _OBFUSCATED_DOT_SYMBOL.sub(".", normalized)
     normalized = _OBFUSCATED_DOT_WORD.sub(".", normalized)
     return _SPACED_DOT.sub(".", normalized)
 
 
 def _normalize_email(text: str) -> str:
-    normalized = _SEPARATED_LETTERS.sub(
-        lambda match: re.sub(r"[\W_]+", "", match.group()), text
-    )
+    normalized = _SEPARATED_LETTERS.sub(lambda match: re.sub(r"[\W_]+", "", match.group()), text)
     normalized = _EMAIL_AT_WORD.sub("@", normalized)
     normalized = _OBFUSCATED_DOT_SYMBOL.sub(".", normalized)
     normalized = _OBFUSCATED_DOT_WORD.sub(".", normalized)
@@ -224,16 +215,23 @@ def _normalize_email(text: str) -> str:
 
 def _normalize_phone_digits(text: str) -> str:
     normalized_digits = "".join(
-        str(unicodedata.digit(char)) if char.isdigit() else char
-        for char in text
+        str(unicodedata.digit(char)) if char.isdigit() else char for char in text
     )
     normalized_digits = _SEPARATED_LETTERS.sub(
         lambda match: re.sub(r"[\W_]+", "", match.group()), normalized_digits
     )
     normalized_digits = re.sub(r"\b(?:dot|point)\b", " ", normalized_digits)
-    return _NUMBER_WORD_PATTERN.sub(
+    normalized_digits = _NUMBER_WORD_PATTERN.sub(
         lambda match: _NUMBER_WORDS[match.group().casefold()],
         normalized_digits,
+    )
+    # Only treat "oh" as zero when it sits inside a numeric sequence, so
+    # conversational openings like "Oh, 123456" are not flagged as phone numbers.
+    return re.sub(
+        r"(?<=\d)(?:[ \t-]+)oh(?=(?:[ \t-]+\d))",
+        lambda match: match.group().replace("oh", "0"),
+        normalized_digits,
+        flags=re.IGNORECASE,
     )
 
 

@@ -23,7 +23,6 @@ from app.matching import (
     MatchingConfig,
     MatchingEngine,
     MatchingPreferences,
-    shared_interests,
 )
 
 
@@ -65,7 +64,7 @@ ICEBREAKERS = (
 
 
 class Matchmaker:
-    REACTIONS = {"❤️", "😂", "👍", "😮", "😢", "😡", "👎", "🎉", "💯", "🔥"}
+    REACTIONS = frozenset({"❤️", "😂", "👍", "😮", "😢"})
     NEXT_LIMIT = 6
 
     def __init__(
@@ -100,20 +99,14 @@ class Matchmaker:
     def partner_of(self, ws: Any) -> Any | None:
         return self.partners.get(ws)
 
-    def set_eligibility_check(
-        self, check: Callable[[Any], Awaitable[bool]]
-    ) -> None:
+    def set_eligibility_check(self, check: Callable[[Any], Awaitable[bool]]) -> None:
         self._eligibility_check = check
 
     def is_waiting(self, ws: Any) -> bool:
         return ws in self.waiting
 
     async def _is_eligible(self, ws: Any) -> bool:
-        return (
-            True
-            if self._eligibility_check is None
-            else await self._eligibility_check(ws)
-        )
+        return True if self._eligibility_check is None else await self._eligibility_check(ws)
 
     @staticmethod
     async def _send(ws: Any, frame: dict) -> bool:
@@ -121,7 +114,7 @@ class Matchmaker:
         try:
             await ws.send_json(frame)
             return True
-        except Exception:
+        except Exception:  # noqa: BLE001
             return False
 
     def _unpair(self, ws: Any) -> Any | None:
@@ -166,15 +159,11 @@ class Matchmaker:
         candidate_identity = self.identities.get(candidate, (None, None))
         same_network = identity[0] is not None and identity[0] == candidate_identity[0]
         same_device = identity[1] is not None and identity[1] == candidate_identity[1]
-        recent_partner = (
-            self._recent_partners.get(ws, {}).get(candidate, 0.0) > now
-        )
+        recent_partner = self._recent_partners.get(ws, {}).get(candidate, 0.0) > now
         reported_each_other = frozenset((ws, candidate)) in self._reported_pairs
         return same_network or same_device or recent_partner or reported_each_other
 
-    async def _connect_pair(
-        self, ws: Any, partner: Any, decision: MatchDecision
-    ) -> None:
+    async def _connect_pair(self, ws: Any, partner: Any, decision: MatchDecision) -> None:
         self._drop_from_queue(ws)
         self._drop_from_queue(partner)
         self.partners[ws] = partner
@@ -270,9 +259,7 @@ class Matchmaker:
             delay = self._matching_config.relaxed_window_seconds - elapsed
         else:
             return
-        self._queue_tasks[ws] = asyncio.create_task(
-            self._retry_queue_after(ws, delay)
-        )
+        self._queue_tasks[ws] = asyncio.create_task(self._retry_queue_after(ws, delay))
 
     async def _retry_queue_after(self, ws: Any, delay: float) -> None:
         try:
@@ -313,9 +300,7 @@ class Matchmaker:
         self._next_events[ws] = deque()
         await self._enqueue(ws)
 
-    async def set_preferences(
-        self, ws: Any, preferences: MatchingPreferences
-    ) -> None:
+    async def set_preferences(self, ws: Any, preferences: MatchingPreferences) -> None:
         if ws not in self.sockets:
             return
         self.preferences[ws] = preferences
@@ -374,9 +359,7 @@ class Matchmaker:
         for recent in self._recent_partners.values():
             recent.pop(ws, None)
         self._queue_tasks.pop(ws, None)
-        self._reported_pairs = {
-            pair for pair in self._reported_pairs if ws not in pair
-        }
+        self._reported_pairs = {pair for pair in self._reported_pairs if ws not in pair}
 
     def has_message(self, ws: Any, message_id: str) -> bool:
         return message_id in self._message_ids.get(ws, set())
@@ -481,9 +464,7 @@ class Matchmaker:
         active_users = set(self.waiting) | set(self.partners)
         interest_totals: Counter[str] = Counter()
         for ws in active_users:
-            interest_totals.update(
-                set(self.preferences.get(ws, DEFAULT_PREFERENCES).interests)
-            )
+            interest_totals.update(set(self.preferences.get(ws, DEFAULT_PREFERENCES).interests))
         return {
             "online": len(self.sockets),
             "people_online": len(self.sockets),

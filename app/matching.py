@@ -7,7 +7,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-
 INTERESTS = (
     "cricket",
     "football",
@@ -66,9 +65,7 @@ class MatchingConfig:
         if self.strict_window_seconds < 0:
             raise ValueError("strict_window_seconds cannot be negative")
         if self.relaxed_window_seconds <= self.strict_window_seconds:
-            raise ValueError(
-                "relaxed_window_seconds must exceed strict_window_seconds"
-            )
+            raise ValueError("relaxed_window_seconds must exceed strict_window_seconds")
         if (
             self.recent_partner_seconds < 0
             or self.next_window_seconds <= 0
@@ -141,10 +138,7 @@ def score_preferences(
     score = 10 * len(shared_interests(preferences_a, preferences_b))
     if preferences_a.mood != "any" and preferences_a.mood == preferences_b.mood:
         score += 15
-    if (
-        preferences_a.language != "any"
-        and preferences_a.language == preferences_b.language
-    ):
+    if preferences_a.language != "any" and preferences_a.language == preferences_b.language:
         score += 20
     return score
 

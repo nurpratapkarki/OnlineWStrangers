@@ -1,7 +1,7 @@
 import json
-import stat
 import sqlite3
-from datetime import datetime, timezone
+import stat
+from datetime import UTC, datetime
 
 import pytest
 
@@ -47,9 +47,7 @@ def test_urgent_report_encrypts_raw_ip_and_retention_expires_snapshot_then_evide
     assert json.loads(snapshot)[1]["text"] == "I will find you."
     assert decrypt_reported_ip(ciphertext) == {
         "reported_ip": "198.51.100.15",
-        "captured_at": datetime.fromtimestamp(now[0], timezone.utc)
-        .isoformat()
-        .replace("+00:00", "Z"),
+        "captured_at": datetime.fromtimestamp(now[0], UTC).isoformat().replace("+00:00", "Z"),
     }
 
     now[0] += 15 * 24 * 60 * 60
@@ -88,9 +86,7 @@ def test_preserved_report_can_be_exported_with_decrypted_ip_and_utc_times(tmp_pa
             (now[0], report_id),
         )
 
-    report_time = datetime.fromtimestamp(now[0], timezone.utc).isoformat().replace(
-        "+00:00", "Z"
-    )
+    report_time = datetime.fromtimestamp(now[0], UTC).isoformat().replace("+00:00", "Z")
     now[0] += 61 * 24 * 60 * 60
     store.cleanup_expired_data()
     with sqlite3.connect(database) as db:

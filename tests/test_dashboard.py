@@ -5,10 +5,9 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from app.admin import create_dashboard_admin, dashboard
 from app.moderation import ModerationStore
 from app.moderation.ip import device_key, ip_key
-from app.admin import create_dashboard_admin, dashboard
-
 
 ADMIN_PASSWORD = "correct horse battery staple 2031"
 
@@ -49,7 +48,7 @@ def test_login_csrf_security_headers_session_cookie_and_logout(dashboard_client)
     assert anonymous.headers["location"] == "/login"
 
     form = client.get("/login")
-    token = _csrf_token(form)
+    _csrf_token(form)
     assert form.headers["x-content-type-options"] == "nosniff"
     assert form.headers["x-frame-options"] == "DENY"
     assert "default-src 'none'" in form.headers["content-security-policy"]
@@ -75,18 +74,22 @@ def test_login_csrf_security_headers_session_cookie_and_logout(dashboard_client)
     assert "samesite=strict" in cookie
     assert "max-age=28800" in cookie
     assert "secure" not in cookie
-    assert client.get("/", follow_redirects=False).status_code == 200
-    assert client.post("/logout").status_code == 405
+    dashboard_home = client.get("/", follow_redirects=False)
+    assert dashboard_home.status_code == 200
+    assert client.get("/logout").status_code == 405
+    assert client.post("/logout", data={}).status_code == 400
     assert client.post("/bans").status_code == 405
 
     with sqlite3.connect(auth_db) as db:
         assert db.execute("SELECT COUNT(*) FROM dashboard_sessions").fetchone()[0] == 1
-        expires_at = db.execute(
-            "SELECT expires_at FROM dashboard_sessions"
-        ).fetchone()[0]
+        expires_at = db.execute("SELECT expires_at FROM dashboard_sessions").fetchone()[0]
     assert expires_at - time.time() <= dashboard.SESSION_SECONDS
 
-    logged_out = client.get("/logout", follow_redirects=False)
+    logged_out = client.post(
+        "/logout",
+        data={"csrf_token": _csrf_token(dashboard_home)},
+        follow_redirects=False,
+    )
     assert logged_out.status_code == 303
     assert client.get("/", follow_redirects=False).status_code == 303
     with sqlite3.connect(auth_db) as db:
@@ -153,12 +156,8 @@ def test_dashboard_pages_escape_transcript_and_use_read_only_moderation_db(dashb
             {"sender": "reported", "text": "Spam message."},
         ],
     )
-    store.record_violation_detail(
-        "198.51.100.20", "content_policy", device_id=reported_device_id
-    )
-    store.record_violation_detail(
-        "198.51.100.20", "content_policy", device_id=reported_device_id
-    )
+    store.record_violation_detail("198.51.100.20", "content_policy", device_id=reported_device_id)
+    store.record_violation_detail("198.51.100.20", "content_policy", device_id=reported_device_id)
     for index in range(4):
         store.check_connection("203.0.113.8", f"observed-device-id-{index:04d}")
     store.manual_ban("203.0.113.8", "shared network review", duration=3600)
@@ -201,15 +200,16 @@ def test_dashboard_pages_escape_transcript_and_use_read_only_moderation_db(dashb
     assert "<script>alert(1)</script>" not in audit.text
 
     with sqlite3.connect(moderation_db) as db:
-        assert db.execute(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'must_not_be_created'"
-        ).fetchone()[0] == 0
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'must_not_be_created'"
+            ).fetchone()[0]
+            == 0
+        )
 
 
 def test_admin_creation_script_does_not_print_password(monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv(
-        "DASHBOARD_AUTH_DB", str(tmp_path / "created-by-cli.sqlite3")
-    )
+    monkeypatch.setenv("DASHBOARD_AUTH_DB", str(tmp_path / "created-by-cli.sqlite3"))
     monkeypatch.setenv("ONLINEWSTRANGERS_MODERATION_DB", str(tmp_path / "moderation.sqlite3"))
     answers = iter(("sensitive-dashboard-password", "sensitive-dashboard-password"))
     monkeypatch.setattr(create_dashboard_admin.getpass, "getpass", lambda _prompt: next(answers))

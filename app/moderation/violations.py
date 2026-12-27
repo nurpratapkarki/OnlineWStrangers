@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from typing import Callable
+from collections.abc import Callable
 
 from .config import ModerationConfig
 from .ip import device_key

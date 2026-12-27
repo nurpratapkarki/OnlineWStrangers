@@ -1,17 +1,36 @@
 [project]
 name = "onlinewstrangers"
 version = "0.1.0"
-description = "Add your description here"
+description = "Lightweight anonymous browser-based chat built with FastAPI and WebSockets."
 readme = "README.md"
 authors = [
     { name = "Nur Pratap Karki", email = "nurpratapkarki@gmail.com" }
 ]
-requires-python = ">=3.12"
-dependencies = ["cryptography>=42.0"]
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=42.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "websockets>=13.0",
+]
 
-[project.scripts]
-onlinewstrangers = "onlinewstrangers:main"
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.27",
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
 
 [build-system]
-requires = ["uv_build>=0.14.0,<0.15.0"]
-build-backend = "uv_build"
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

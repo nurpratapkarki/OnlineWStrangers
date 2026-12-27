@@ -22,7 +22,7 @@ Chats, connection state, and matching preferences are held in server memory. Pre
 - Shows live online, chatting, waiting, and message counts.
 - Applies persistent, shared per-IP message and connection rate limits.
 - Stops outgoing messages that appear to contain links, phone numbers, or structured personal information, with a warning and no ban.
-- Filters configured English and Nepali terms, with conservative evasion detection.
+- Filters configured English terms and optional Nepali terms (via environment variables), with conservative evasion detection.
 - Records rolling violations, escalating bans, and privacy-conscious audit events.
 - Provides a responsive interface for desktop, tablet, phone, and landscape phone, with light and dark color schemes and a strict two-color palette.
 - Keeps the newest messages visible when a mobile keyboard opens, and shows an unread count in the browser tab while the page is in the background.
@@ -157,6 +157,7 @@ variables provide common deployment overrides:
 | `ONLINEWSTRANGERS_BURST_LIMIT` / `ONLINEWSTRANGERS_MESSAGES_PER_MINUTE` | Persistent message-rate thresholds. |
 | `ONLINEWSTRANGERS_DUPLICATE_LIMIT` / `ONLINEWSTRANGERS_CONNECTION_LIMIT` | Duplicate-message and session-creation thresholds. |
 | `ONLINEWSTRANGERS_TRUSTED_PROXIES` | Comma-separated trusted proxy IPs or CIDRs. |
+| `ONLINEWSTRANGERS_ALLOWED_ORIGINS` | Optional comma-separated allowed WebSocket `Origin` values (defaults to same-origin when `Origin` is sent). |
 
 For a tailored escalation schedule, cooldown duration, retention period, or scoring
 weights, construct `ModerationConfig` with the desired values when the application
@@ -252,7 +253,9 @@ shared moderation store; this application does not add Redis or another service.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /` | Serves the chat interface. |
+| `GET /` | Serves the landing page. |
+| `GET /chat` | Serves the chat interface. |
+| `GET /legal` | Serves the Terms, Privacy & 18+ notice. |
 | `GET /api/stats` | Returns live aggregate counters as JSON. |
 | `GET /api/matching-options` | Returns the server-supported preference choices. |
 | `WS /ws` | Accepts preferences, chat, typing, reaction, next, and exit events. |
@@ -309,19 +312,22 @@ app/
     bans.py                 Ban lifecycle and manual ban operations
     config.py               Policy configuration and compatibility constants
     engine.py               Moderation policy orchestration
+    evidence.py             Fernet encryption and export for urgent report evidence
     filtering.py            Text filtering, normalization, and fingerprints
-    ip.py                   IP canonicalization and trusted-proxy resolution
+    ip.py                   IP canonicalization, hashing, and trusted-proxy resolution
     models.py               Moderation result data models
+    privacy_filter.py       In-memory best-effort personal info and link filter
     rate_limits.py          Persistent message and connection rate limits
+    reports.py              User report storage, dedupe, and priority escalation
     retention.py            Expired-data cleanup and retention
     schema.py               SQLite schema and migration initialization
     store.py                SQLite connections and storage transactions
     violations.py           Violation recording, scoring, and escalation
   ratelimit.py               Socket-local strike limiter
-  limiter.py                 Empty placeholder
   static/
     index.html               Chat page
     landing.html             Landing page
+    legal.html               Terms, Privacy & 18+ notice
     css/
       base.css               Shared palette, reset, and components
       landing.css            Landing page styles
@@ -339,14 +345,23 @@ app/
       log.js                 Chat log, notices, and typing indicator
       messages.js            Message creation, replies, and grouping
       reactions.js           Reaction state and picker
-      gestures.js             Long-press and swipe gestures
-      socket.js               WebSocket connection and frame handling
+      gestures.js            Long-press and swipe gestures
+      socket.js              WebSocket connection and frame handling
 tests/
+  conftest.py                Shared test environment secrets
+  test_dashboard.py          Private review dashboard tests
+  test_evidence.py           Evidence encryption and export tests
+  test_matching.py           Preference scoring and relaxation tests
   test_matchmaker.py         Pairing and relay tests
-  test_ratelimit.py          Rate limiter tests
-  test_ws.py                 HTTP and WebSocket integration tests
+  test_moderate_cli.py       Operator CLI tests
   test_moderation.py         Moderation policy tests
+  test_moderation_identity.py Network/device identity isolation tests
+  test_moderation_package.py Public import and schema regression tests
   test_moderation_strict.py  Moderation, migration, and concurrency tests
+  test_privacy_filter.py     Sensitive-info filter tests
+  test_ratelimit.py          Rate limiter tests
+  test_reporting.py          Report submission and escalation tests
+  test_ws.py                 HTTP and WebSocket integration tests
 .github/workflows/ci.yml     Ruff and pytest checks
 pyproject.toml               Package metadata and development dependencies
 ```
@@ -377,7 +392,6 @@ pyproject.toml               Package metadata and development dependencies
 - Pairing, connections, and counters exist only in the running process and reset when it stops.
 - Run a single application worker if you want all visitors to share the same in-memory waiting queue and statistics. Multiple workers have separate state and cannot match visitors across workers.
 - The application has no authentication; pairing state and message text are not persisted.
-- The root-level `index.html` is not the page served by the application; the active page and its assets are under `app/static/`.
 
 ## Credits
 

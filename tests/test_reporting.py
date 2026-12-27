@@ -24,9 +24,7 @@ def report_client(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "connections_by_ip", {})
     monkeypatch.setattr(main, "identities_by_ws", {})
     network_counter = iter(range(1, 1000))
-    monkeypatch.setattr(
-        main, "ip_key", lambda _ip: f"{next(network_counter):064x}"
-    )
+    monkeypatch.setattr(main, "ip_key", lambda _ip: f"{next(network_counter):064x}")
     with TestClient(main.app, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
 

@@ -98,7 +98,10 @@ def test_violation_identity_rows_share_incident_id_and_preserve_hash_passthrough
     ]
     assert bans[0]["incident_id"] == bans[1]["incident_id"] == violations[2]["incident_id"]
     assert {row["identity_kind"] for row in audits} == {"network", "device"}
-    assert {row["incident_id"] for row in audits} == {violations[0]["incident_id"], violations[2]["incident_id"]}
+    assert {row["incident_id"] for row in audits} == {
+        violations[0]["incident_id"],
+        violations[2]["incident_id"],
+    }
 
     passthrough = "a" * 64
     store.manual_ban(passthrough, "hash passthrough")
